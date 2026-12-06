@@ -261,16 +261,16 @@ class CoreManager(private val ctx: Context) {
               exit 0
             fi
             n=0
-            while [ ${'$'}n -lt 45 ]; do
+            while [ ${'$'}n -lt 60 ]; do
               [ "${'$'}(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
-              sleep 2
+              sleep 1
               n=${'$'}((n+1))
             done
-            sleep 5
+            sleep 2
             n=0
             while [ ${'$'}n -lt 30 ]; do
-              if ip -4 rule show 2>/dev/null | grep -qE '^31000:.*lookup|from all lookup (wlan|wifi|rmnet|ccmni|wwan|pdp|eth|usb|rndis)'; then break; fi
-              sleep 3
+              if ip -4 rule show 2>/dev/null | grep -qE '^31000:.*lookup|lookup (wlan0|wifi|rmnet|v4-rmnet|ccmni|wwan|pdp|eth|usb|rndis)'; then break; fi
+              sleep 1
               n=${'$'}((n+1))
             done
             if sh $CTL status 2>/dev/null | grep -q running; then exit 0; fi
@@ -279,7 +279,7 @@ class CoreManager(private val ctx: Context) {
               sh $CTL start
               sleep 2
               if sh $CTL status 2>/dev/null | grep -q running; then exit 0; fi
-              sleep ${'$'}((5 * (n + 1)))
+              sleep ${'$'}((3 * (n + 1)))
               n=${'$'}((n+1))
             done
             sh $CTL cleanup >/dev/null 2>&1
@@ -291,6 +291,9 @@ class CoreManager(private val ctx: Context) {
 
     /** Re-applies TUN-scoped ip6tables rules after hot-reloading an IPv6 toggle change. */
     fun syncIpv6Rules(): Boolean = RootShell.exec("sh $CTL sync-ipv6", 15).ok
+
+    /** Re-applies hotspot/tethering iif bypass rules after a config reload rebuilds TUN rules. */
+    fun syncTetherBypass(): Boolean = RootShell.exec("sh $CTL sync-tether", 10).ok
 
     /** Reads the controller secret currently on disk (config.yaml first, then $DIR/secret). */
     fun readRunningSecret(): String {

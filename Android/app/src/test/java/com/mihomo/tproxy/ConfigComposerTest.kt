@@ -245,7 +245,7 @@ rules:
         assertTrue(out.contains("enhanced-mode: fake-ip"))
         assertTrue(out.contains("respect-rules: false"))
         assertTrue(out.contains("exclude-uid:"))
-        assertTrue(out.contains("    - 1051"))
+        assertTrue(out.contains("    - 1052"))
         assertTrue(out.contains("    - 1073"))
         assertTrue(out.contains("\"geosite:cn\""))
         assertFalse(out.contains("\"geosite:geolocation-!cn\""))

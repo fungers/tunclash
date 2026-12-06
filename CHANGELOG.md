@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.6.3
+
+**修复（真机实测验证）**
+
+- 根治启动/重启内核或热重载后 `mihomo0` 虚拟网卡与策略路由凭空消失导致“连上也没网”的竞态 Bug：`ctl.sh start` 改为等待日志确认 `Tun adapter listening` 且路由就绪后再下发 `PATCH /configs {"interface-name": ...}`，App 热重载同样等待 TUN 重建完成再重绑，同时给 `netwatch` 加上信号处理防止停止/重启时误清理新内核路由
+- 彻底修复热点设备无法上网（Android 16 真机验证）：修正 `tun.exclude-uid` 为真实的 Android 热点 DNS 进程 UID `1052`（`dns_tether` / `dnsmasq`）与 `1073`（`network_stack`）；同时在 `ctl.sh` 自动识别并动态维护热点网卡（`wlan2`/`ap*`/`swlan*`/`rndis*` 等）的 `pref 8990 iif <tether> goto 9010` 放行规则，绕过 `sing-tun` 的 `9002: not iif lo lookup 2022` 劫持，手机代理与热点上网互不干扰
+- 优化开机自启脚本等待规则，修复不同 ROM 策略路由格式导致白等 90 秒的问题，开机启动大幅提速
+
 ## v1.6.2
 
 **修复**

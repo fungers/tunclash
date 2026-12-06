@@ -7,22 +7,22 @@ CTL=$DIR/ctl.sh
 [ -f "$DIR/auto_start" ] || exit 0
 [ -f "$CTL" ] || exit 0
 
-# 1) Wait for Android boot_completed (up to 90s) so Netd & connectivity are up.
+# 1) Wait for Android boot_completed (up to 60s) so Netd & connectivity are up.
 n=0
-while [ $n -lt 45 ]; do
+while [ $n -lt 60 ]; do
   [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
-  sleep 2
+  sleep 1
   n=$((n+1))
 done
-sleep 5
+sleep 2
 
-# 2) Wait for a real physical uplink rule (supports Android 10..17, up to 90s).
+# 2) Wait for any physical uplink route (up to 30s; Android 10..17 compatible).
 n=0
 while [ $n -lt 30 ]; do
-  if ip -4 rule show 2>/dev/null | grep -qE '^31000:.*lookup|from all lookup (wlan|wifi|rmnet|ccmni|wwan|pdp|eth|usb|rndis)'; then
+  if ip -4 rule show 2>/dev/null | grep -qE '^31000:.*lookup|lookup (wlan0|wifi|rmnet|v4-rmnet|ccmni|wwan|pdp|eth|usb|rndis)'; then
     break
   fi
-  sleep 3
+  sleep 1
   n=$((n+1))
 done
 
@@ -39,7 +39,7 @@ while [ $n -lt 3 ]; do
   if sh "$CTL" status 2>/dev/null | grep -q running; then
     exit 0
   fi
-  sleep $((5 * (n + 1)))
+  sleep $((3 * (n + 1)))
   n=$((n+1))
 done
 

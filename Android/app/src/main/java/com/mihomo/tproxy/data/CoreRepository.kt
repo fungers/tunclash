@@ -775,7 +775,11 @@ class CoreRepository(
                 if (api.reloadConfig(CoreManager.CONFIG)) {
                     settingsRepo.updateSettings(s)
                     saved = true
+                    // Wait for sing-tun to finish recreating mihomo0 before PATCH /configs;
+                    // patching mid-init can tear down the TUN adapter permanently.
+                    delay(1200)
                     if (prevSettings.ipv6 != s.ipv6) core.syncIpv6Rules()
+                    core.syncTetherBypass()
                     bindPhysicalUplink()
                     if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
                     emitMessage("配置已热重载")
@@ -826,7 +830,7 @@ class CoreRepository(
                     return@launch
                 }
                 val reloaded = api.reloadConfig(CoreManager.CONFIG)
-                delay(600)
+                delay(1200)
                 if (!reloaded) {
                     expectingStop = true
                     try { core.stop() } finally { expectingStop = false }
@@ -840,7 +844,10 @@ class CoreRepository(
                 settingsRepo.setPaused(false)
                 core.clearPauseFlag()
                 // Reload path clears interface-name; re-pin it before reporting success.
-                if (reloaded) bindPhysicalUplink()
+                if (reloaded) {
+                    core.syncTetherBypass()
+                    bindPhysicalUplink()
+                }
                 val mode = desiredMode()
                 val modeApplied = api.setMode(mode)
                 delay(300)

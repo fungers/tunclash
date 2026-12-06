@@ -21,6 +21,7 @@ is_running() {
 
 cleanup_rules_family() {
   fam="$1"
+  while ip "$fam" rule del pref 8990 2>/dev/null; do :; done
   guard=0
   while [ $guard -lt 80 ]; do
     guard=$((guard+1))
@@ -30,6 +31,8 @@ cleanup_rules_family() {
   done
   while ip "$fam" rule del pref 9000 2>/dev/null; do :; done
   while ip "$fam" rule del pref 9001 2>/dev/null; do :; done
+  while ip "$fam" rule del pref 9002 2>/dev/null; do :; done
+  while ip "$fam" rule del pref 9003 2>/dev/null; do :; done
   while ip "$fam" rule del pref 9010 2>/dev/null; do :; done
   ip "$fam" route flush table 2022 2>/dev/null
 }
@@ -42,6 +45,46 @@ cleanup_rules() {
   cleanup_rules_family -6
   ip link set $TUN down 2>/dev/null
   ip link del $TUN 2>/dev/null
+  return 0
+}
+
+# ---------- hotspot / tethering bypass ----------
+# sing-tun installs "9002: not from all iif lo lookup 2022", which intercepts
+# forwarded packets arriving on hotspot interfaces (wlan2/ap0/swlan0/rndis0)
+# before Android Netd's native tether rule ("21000: from all iif <ap> lookup <up>").
+# Jumping hotspot iif traffic over 9000..9009 to 9010 lets tethered clients use
+# Android's native NAT/forwarding directly while phone apps keep using fake-ip.
+
+list_tether_ifaces() {
+  # 1) Active tether rules managed by Android Netd (e.g. "21000: from all iif wlan2 lookup rmnet_data3")
+  ip -4 rule show 2>/dev/null | sed -n 's/^[0-9]*:.*iif \([^ ]*\) lookup .*/\1/p' | while read -r d; do
+    case "$d" in
+      ""|lo|"$TUN"|dummy*|rmnet*|ccmni*|v4-*) ;;
+      *) echo "$d" ;;
+    esac
+  done
+  # 2) Known tether/AP interfaces currently UP
+  ip -o link show up 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p' | while read -r d; do
+    case "$d" in
+      ap[0-9]*|swlan*|softap*|rndis*|ncm*|bt-pan|wlan[1-9]*) echo "$d" ;;
+    esac
+  done
+}
+
+sync_tether_bypass() {
+  ip -4 rule show 2>/dev/null | grep -q '^9010:' || return 0
+  ifaces=$(list_tether_ifaces | sort -u)
+  for dev in $ifaces; do
+    [ -n "$dev" ] || continue
+    if ! ip -4 rule show 2>/dev/null | grep -q "8990:.*iif $dev goto 9010"; then
+      ip -4 rule add pref 8990 iif "$dev" goto 9010 2>/dev/null
+    fi
+    if ip -6 rule show 2>/dev/null | grep -q '^9010:'; then
+      if ! ip -6 rule show 2>/dev/null | grep -q "8990:.*iif $dev goto 9010"; then
+        ip -6 rule add pref 8990 iif "$dev" goto 9010 2>/dev/null
+      fi
+    fi
+  done
   return 0
 }
 
@@ -105,13 +148,6 @@ cleanup_ipv6() {
 }
 
 # ---------- root-side network handoff watcher ----------
-# Android Netd switches Wi-Fi <-> Cellular by rewriting default ip rules without
-# always triggering sing-tun's netlink route monitor (which otherwise stalls for
-# ~30s on the dead interface). This watcher detects the live uplink interface
-# within ~1s even when the app is killed or frozen by Android/HyperOS Doze,
-# immediately rebinds Mihomo via PATCH /configs {"interface-name": ...},
-# self-heals stale/missing bindings, and delivers an optional background notice.
-
 cfg_port() {
   p=$(sed -n 's/^external-controller:[[:space:]]*.*:\([0-9][0-9]*\).*/\1/p' "$CFG" 2>/dev/null | head -n 1)
   [ -n "$p" ] && echo "$p" || echo "9090"
@@ -177,7 +213,7 @@ raw_http_ok() {
 
 is_physical_iface() {
   case "$1" in
-    wlan*|wifi*|rmnet*|ccmni*|wwan*|pdp*|eth*|usb*|rndis*) return 0 ;;
+    wlan0|wifi*|rmnet*|v4-rmnet*|ccmni*|wwan*|pdp*|eth*|usb*|rndis*) return 0 ;;
     *) return 1 ;;
   esac
 }
@@ -196,8 +232,8 @@ iface_has_ip() {
   [ -n "$(iface_ipv4 "$1")" ] || [ -n "$(iface_ipv6 "$1")" ]
 }
 
-# Pure POSIX/Toybox uplink detection (no GNU sed `\|` extensions, works across
-# Android 10..17 where Netd's default rule pref may be 31000, 29000, or 22000).
+# Pure POSIX/Toybox uplink detection (works across Android 10..17 where Netd's
+# default rule pref may be 31000, 29000, or 22000, with or without fwmark/iif lo).
 default_uplink_iface() {
   rules="$(ip -4 rule show 2>/dev/null)"
   # 1) Android 13+ Netd default network rule at pref 31000
@@ -207,7 +243,7 @@ default_uplink_iface() {
     return 0
   fi
 
-  # 2) Any unconditional "from all lookup <phys>" rule (covers Android 10-12 & vendor ROMs)
+  # 2) Any default-network rule (fwmark 0x0/0xffff or plain from all)
   cand=""
   best=""
   old_ifs="$IFS"
@@ -216,18 +252,17 @@ default_uplink_iface() {
   for line in $rules; do
     case "$line" in
       *"lookup 2022"*|*"lookup local"*|*"lookup main"*|*"lookup default"*|*"lookup local_network"*) continue ;;
+      *"fwmark 0x0/0xffff"*"lookup "*)
+        tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
+        if is_physical_iface "$tbl"; then best="$tbl"; fi
+        ;;
       *"uidrange"*|*"fwmark"*|*"iif "*)
         tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
-        if is_physical_iface "$tbl" && iface_has_ip "$tbl"; then
-          cand="$tbl"
-        fi
-        continue
+        if is_physical_iface "$tbl" && iface_has_ip "$tbl"; then cand="$tbl"; fi
         ;;
       *"from all"*"lookup "*)
         tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
-        if is_physical_iface "$tbl"; then
-          best="$tbl"
-        fi
+        if is_physical_iface "$tbl"; then best="$tbl"; fi
         ;;
     esac
   done
@@ -247,7 +282,7 @@ default_uplink_iface() {
 iface_label() {
   case "$1" in
     wlan*|wifi*) echo "Wi-Fi" ;;
-    rmnet*|ccmni*|wwan*|pdp*) echo "蜂窝网络" ;;
+    rmnet*|v4-rmnet*|ccmni*|wwan*|pdp*) echo "蜂窝网络" ;;
     eth*|usb*|rndis*) echo "以太网" ;;
     *) echo "新网络" ;;
   esac
@@ -266,8 +301,6 @@ notify_handoff() {
     *) msg="已切换至${label} · 已秒速重连" ;;
   esac
   if pm path com.mihomo.tproxy >/dev/null 2>&1; then
-    # Explicit background broadcast wakes TunClash's lightweight receiver to post a
-    # branded, silent 4s auto-dismissing notification even if HyperOS froze the app.
     am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 --es message "$msg" >/dev/null 2>&1
   elif command -v cmd >/dev/null 2>&1; then
     cmd notification post -t "TunClash" tunclash_net "$msg" >/dev/null 2>&1
@@ -286,21 +319,30 @@ rebind_uplink() {
 stop_netwatch() {
   if [ -f "$WATCH_PIDF" ]; then
     WP=$(cat "$WATCH_PIDF" 2>/dev/null)
-    [ -n "$WP" ] && kill -TERM "$WP" 2>/dev/null
+    if [ -n "$WP" ]; then
+      kill -TERM "$WP" 2>/dev/null
+      i=0
+      while kill -0 "$WP" 2>/dev/null && [ $i -lt 10 ]; do sleep 0.1; i=$((i+1)); done
+      kill -9 "$WP" 2>/dev/null
+    fi
     rm -f "$WATCH_PIDF"
   fi
 }
 
 netwatch_loop() {
+  # Exit immediately on planned stop/restart so we never run crash-cleanup against a newly started core.
+  trap 'exit 0' TERM INT HUP
   sleep 2
   prev_if="$(default_uplink_iface)"
   prev_ip="$(iface_ipv4 "$prev_if")"
   tick=0
   while is_running; do
     sleep 1
-    # Keep core.log bounded: it is appended by mihomo for every connection, so a long
-    # uptime at info level would otherwise grow without limit (≈5MB/day observed).
     tick=$((tick+1))
+    # Keep hotspot bypass rules fresh even if the user enables Hotspot AFTER starting the proxy.
+    if [ $((tick % 2)) -eq 0 ]; then
+      sync_tether_bypass
+    fi
     if [ $((tick % 60)) -eq 0 ]; then
       log_size=$(wc -c < "$LOGF" 2>/dev/null | tr -d ' ')
       case "$log_size" in ''|*[!0-9]*) log_size=0 ;; esac
@@ -314,8 +356,6 @@ netwatch_loop() {
     cur_if="$(default_uplink_iface)"
     cur_ip="$(iface_ipv4 "$cur_if")"
     if [ -n "$cur_if" ] && { [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ]; }; then
-      # Brief settle window so Android finishes assigning IP and the foreground app
-      # (if awake) gets first crack at rebinding + group probing.
       sleep 1
       cur_if="$(default_uplink_iface)"
       cur_ip="$(iface_ipv4 "$cur_if")"
@@ -323,9 +363,6 @@ netwatch_loop() {
       same_if=0
       [ "$cur_if" = "$prev_if" ] && same_if=1
       live_cfg="$(raw_http GET /configs "")"
-      # Rebind when switching interfaces, OR when the same interface got a new IP
-      # (e.g. Wi-Fi AP roam / DHCP renewal), where old sockets are dead even though
-      # interface-name stayed identical.
       if [ "$same_if" = "1" ] || ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
         if rebind_uplink "$cur_if"; then
           prev_if="$cur_if"
@@ -352,10 +389,11 @@ netwatch_loop() {
       fi
     fi
   done
-  # The core exited while we were watching (crash / OOM / force-stop). Its TUN
-  # device is already gone, but the policy rules would keep blackholing every
-  # packet, so restore direct networking immediately instead of leaving the
-  # whole device offline until the user notices.
+  # Double-check after a short beat so a transient /proc read never tears down a live core.
+  sleep 0.5
+  if is_running; then
+    exit 0
+  fi
   cleanup_ipv6
   cleanup_rules
   echo "level=warning msg=\"[netwatch] core exited unexpectedly; restored direct networking\"" >> "$LOGF"
@@ -374,10 +412,25 @@ start_netwatch() {
   echo $! > "$WATCH_PIDF"
 }
 
-# mihomo's auto-detect-interface can return an empty name under a root TUN on
-# Android 14+ ("Auto detect interface ... get empty name"), after which every dial
-# fails with "no such device" and DNS stops resolving. Pin the live default uplink
-# explicitly on start; the app and netwatch keep it updated afterwards.
+# Wait until mihomo has FINISHED initializing the TUN adapter ("Tun adapter listening"
+# in core.log, plus mihomo0 & lookup 2022 present) before sending PATCH /configs:
+# patching while sing-tun is mid-init causes mihomo to tear down mihomo0 permanently.
+wait_tun_ready() {
+  w=0
+  while [ $w -lt 100 ]; do
+    if grep -q "Tun adapter listening" "$LOGF" 2>/dev/null &&
+       ip link show "$TUN" >/dev/null 2>&1 &&
+       ip -4 rule show 2>/dev/null | grep -q 'lookup 2022'; then
+      sleep 0.3
+      return 0
+    fi
+    if ! is_running; then return 1; fi
+    sleep 0.1
+    w=$((w+1))
+  done
+  return 1
+}
+
 pin_uplink() {
   up_if=$(default_uplink_iface)
   if [ -n "$up_if" ]; then
@@ -389,7 +442,6 @@ pin_uplink() {
 
 acquire_start_lock() {
   mkdir -p "$DIR/run" 2>/dev/null
-  # Clear stale lock left by a hard reboot or killed shell (>45s old)
   if [ -d "$START_LOCK" ]; then
     lock_mtime=$(stat -c %Y "$START_LOCK" 2>/dev/null)
     now_ts=$(date +%s 2>/dev/null)
@@ -430,16 +482,13 @@ start() {
   nohup $BIN -d $DIR/data -f $CFG >> $LOGF 2>&1 &
   echo $! > $PIDF
   i=0
+  api_ready=0
   while [ $i -lt 120 ]; do
-    if grep -q "RESTful API listening" $LOGF 2>/dev/null; then
-      block_tun_ipv6
-      pin_uplink
-      start_netwatch
-      release_start_lock
-      echo started
-      return 0
+    if grep -q "RESTful API listening" "$LOGF" 2>/dev/null; then
+      api_ready=1
+      break
     fi
-    if ! kill -0 $(cat $PIDF 2>/dev/null) 2>/dev/null; then
+    if ! kill -0 $(cat "$PIDF" 2>/dev/null) 2>/dev/null; then
       cleanup_ipv6
       cleanup_rules
       rm -f "$PIDF"
@@ -450,7 +499,7 @@ start() {
     sleep 0.1
     i=$((i+1))
   done
-  if ! is_running; then
+  if [ "$api_ready" != "1" ] || ! is_running; then
     cleanup_ipv6
     cleanup_rules
     rm -f "$PIDF"
@@ -458,7 +507,10 @@ start() {
     echo "start timeout"
     return 1
   fi
+  # Wait for mihomo0 + table 2022 rules BEFORE patching interface-name or applying bypass rules.
+  wait_tun_ready
   block_tun_ipv6
+  sync_tether_bypass
   pin_uplink
   start_netwatch
   release_start_lock
@@ -492,6 +544,7 @@ case "$1" in
   status) if is_running; then echo running; else echo stopped; fi ;;
   cleanup) stop_netwatch; cleanup_ipv6; cleanup_rules; release_start_lock; echo cleaned ;;
   sync-ipv6) cleanup_ipv6; block_tun_ipv6; echo synced ;;
+  sync-tether) sync_tether_bypass; echo synced ;;
   netwatch) netwatch_loop ;;
-  *) echo "usage: $0 start|stop|restart|status|cleanup|sync-ipv6" ;;
+  *) echo "usage: $0 start|stop|restart|status|cleanup|sync-ipv6|sync-tether" ;;
 esac

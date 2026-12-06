@@ -86,13 +86,12 @@ object ConfigComposer {
     // ---------------------------------------------------------------- header
 
     /**
-     * System UIDs for Android tethering DNS proxy (AID_DNS_TETHER = 1051) and
-     * NetworkStack (AID_NETWORK_STACK = 1073). Excluding them from the TUN ensures:
-     * 1) hotspot clients receive real DNS IPs instead of 198.18.x.x fake-ips, and
-     * 2) sing-tun emits uidrange rules so forwarded hotspot traffic bypasses TUN
-     *    and uses Android's native tether routing while phone apps stay on fake-ip.
+     * System UIDs for Android tethering DNS proxy (AID_DNS_TETHER = 1052, dnsmasq)
+     * and NetworkStack (AID_NETWORK_STACK = 1073). Excluding them from the TUN ensures
+     * hotspot DNS queries bypass fake-ip hijack and return real IPs, while ctl.sh adds
+     * an iif bypass rule so forwarded hotspot traffic uses Android's native tether route.
      */
-    private val TETHER_EXCLUDE_UIDS = setOf(1051, 1073)
+    private val TETHER_EXCLUDE_UIDS = setOf(1052, 1073)
 
     private fun dnsServers(s: ProxySettings): List<String> {
         val primary = when (s.dnsPreset) {

@@ -122,7 +122,7 @@ USECSV=$(echo $USED | tr ' ' ',')
   echo "  dns-hijack:"
   echo "    - any:53"
   echo "  exclude-uid:"
-  echo "    - 1051"
+  echo "    - 1052"
   echo "    - 1073"
   echo "  mtu: 9000"
   echo "dns:"
