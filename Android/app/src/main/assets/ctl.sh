@@ -49,14 +49,19 @@ cleanup_rules() {
 }
 
 # ---------- hotspot / tethering bypass ----------
-# sing-tun installs "9002: not from all iif lo lookup 2022", which intercepts
-# forwarded packets arriving on hotspot interfaces (wlan2/ap0/swlan0/rndis0)
-# before Android Netd's native tether rule ("21000: from all iif <ap> lookup <up>").
-# Jumping hotspot iif traffic over 9000..9009 to 9010 lets tethered clients use
-# Android's native NAT/forwarding directly while phone apps keep using fake-ip.
+# sing-tun installs "9002: not from all iif lo lookup 2022" (and v6 "9003: from all lookup 2022"),
+# which intercepts BOTH:
+#   1) outbound hotspot traffic arriving on the AP interface (iif wlan2/ap0/swlan0/rndis0), AND
+#   2) inbound reply traffic returning from cellular/wifi (iif rmnet_dataX) destined for the
+#      hotspot client's subnet (e.g. 10.206.12.0/24 or 240e:...::/64).
+# Android randomizes hotspot subnets on every reboot/toggle, so we dynamically read the live
+# tether interfaces and their current IPv4/IPv6 subnets from kernel routes and install pref 8990
+# "goto 9010" rules (cleanly refreshed whenever the tether topology changes).
+
+TETHER_SIG=""
 
 list_tether_ifaces() {
-  # 1) Active tether rules managed by Android Netd (e.g. "21000: from all iif wlan2 lookup rmnet_data3")
+  # 1) Active tether rules managed by Android Netd (e.g. "21000: from all iif wlan2 lookup rmnet_data4")
   ip -4 rule show 2>/dev/null | sed -n 's/^[0-9]*:.*iif \([^ ]*\) lookup .*/\1/p' | while read -r d; do
     case "$d" in
       ""|lo|"$TUN"|dummy*|rmnet*|ccmni*|v4-*) ;;
@@ -71,20 +76,57 @@ list_tether_ifaces() {
   done
 }
 
+tether_subnets_v4() {
+  dev="$1"
+  {
+    ip -4 route show table local_network dev "$dev" 2>/dev/null
+    ip -4 route show dev "$dev" proto kernel 2>/dev/null
+  } | awk '{print $1}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' | sort -u
+}
+
+tether_subnets_v6() {
+  dev="$1"
+  {
+    ip -6 route show table local_network dev "$dev" 2>/dev/null
+    ip -6 route show dev "$dev" proto kernel 2>/dev/null
+  } | awk '{print $1}' | grep -E '^[0-9a-fA-F:]+/[0-9]+$' | grep -viE '^(fe80:|ff|::/)' | sort -u
+}
+
 sync_tether_bypass() {
   ip -4 rule show 2>/dev/null | grep -q '^9010:' || return 0
   ifaces=$(list_tether_ifaces | sort -u)
+  sig=""
   for dev in $ifaces; do
     [ -n "$dev" ] || continue
-    if ! ip -4 rule show 2>/dev/null | grep -q "8990:.*iif $dev goto 9010"; then
-      ip -4 rule add pref 8990 iif "$dev" goto 9010 2>/dev/null
+    s4=$(tether_subnets_v4 "$dev" | tr '\n' ',')
+    s6=$(tether_subnets_v6 "$dev" | tr '\n' ',')
+    sig="${sig}${dev}|${s4}|${s6};"
+  done
+  # Fast path: topology unchanged and rules still installed (check 8990 exists when ifaces non-empty).
+  if [ "$sig" = "$TETHER_SIG" ]; then
+    if [ -z "$ifaces" ] || ip -4 rule show 2>/dev/null | grep -q '^8990:'; then
+      return 0
     fi
-    if ip -6 rule show 2>/dev/null | grep -q '^9010:'; then
-      if ! ip -6 rule show 2>/dev/null | grep -q "8990:.*iif $dev goto 9010"; then
-        ip -6 rule add pref 8990 iif "$dev" goto 9010 2>/dev/null
-      fi
+  fi
+  # Refresh pref 8990 rules cleanly so stale randomized hotspot subnets never linger.
+  while ip -4 rule del pref 8990 2>/dev/null; do :; done
+  while ip -6 rule del pref 8990 2>/dev/null; do :; done
+  has_v6_9010=0
+  ip -6 rule show 2>/dev/null | grep -q '^9010:' && has_v6_9010=1
+  for dev in $ifaces; do
+    [ -n "$dev" ] || continue
+    ip -4 rule add pref 8990 iif "$dev" goto 9010 2>/dev/null
+    for net4 in $(tether_subnets_v4 "$dev"); do
+      ip -4 rule add pref 8990 to "$net4" goto 9010 2>/dev/null
+    done
+    if [ "$has_v6_9010" = "1" ]; then
+      ip -6 rule add pref 8990 iif "$dev" goto 9010 2>/dev/null
+      for net6 in $(tether_subnets_v6 "$dev"); do
+        ip -6 rule add pref 8990 to "$net6" goto 9010 2>/dev/null
+      done
     fi
   done
+  TETHER_SIG="$sig"
   return 0
 }
 
