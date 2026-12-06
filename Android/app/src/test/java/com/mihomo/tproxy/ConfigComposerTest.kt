@@ -212,6 +212,64 @@ rules:
         }
     }
 
+    @Test
+    fun stripsDuplicateSnifferAndBomFromSubscription() {
+        val subWithSniffer = "\uFEFF" + """
+mixed-port: 7890
+sniffer:
+  enable: true
+  sniff:
+    TLS:
+      ports: [443]
+proxies:
+  - name: "HK 01"
+    type: ss
+    server: hk.example.com
+    port: 8388
+    cipher: aes-256-gcm
+    password: pass
+    alpn:
+      - h2
+      - http/1.1
+proxy-groups:
+  - name: "PROXY"
+    type: select
+    proxies:
+      - "HK 01"
+rules:
+  - MATCH,PROXY
+""".trimIndent()
+        val out = ConfigComposer.compose(subWithSniffer, settings.copy(ipv6 = false))
+        assertEquals(1, Regex("(?m)^sniffer:").findAll(out).count())
+        assertEquals(1, Regex("(?m)^mixed-port:").findAll(out).count())
+        assertTrue(out.contains("enhanced-mode: fake-ip"))
+        assertTrue(out.contains("respect-rules: false"))
+        assertTrue(out.contains("exclude-uid:"))
+        assertTrue(out.contains("    - 1051"))
+        assertTrue(out.contains("    - 1073"))
+        assertTrue(out.contains("\"geosite:cn\""))
+        assertFalse(out.contains("\"geosite:geolocation-!cn\""))
+        assertFalse(out.contains("dns.google"))
+        assertFalse(out.contains("cloudflare-dns.com"))
+        assertTrue(out.contains("IP-CIDR6,::/0,REJECT"))
+        assertEquals(1, ConfigComposer.nodeCount(subWithSniffer))
+    }
+
+    @Test
+    fun dollarInFlowNameAndNon443ShareLinksArePreserved() {
+        val flow = """
+proxies:
+  - { name: '🇺🇸 美国 $1/月', type: vless, server: a.example.com, port: 8443, uuid: 1111, grpc-opts: { grpc-service-name: "my-svc" } }
+""".trimIndent()
+        val merged = ConfigComposer.merge(listOf(flow), settings)
+        assertTrue(merged.contains("\$1/月"))
+        assertTrue(merged.contains("grpc-service-name: \"my-svc\""))
+
+        val non443 = "vless://11111111-2222-3333-4444-555555555555@us.example.com:8443?security=tls&sni=us.example.com#US8443"
+        val out = ConfigComposer.compose(non443, settings)
+        assertTrue(out.contains("port: 8443"))
+    }
+
     private fun dump(name: String, content: String) {
         val dir = File("build/test-configs").apply { mkdirs() }
         File(dir, name).writeText(content)

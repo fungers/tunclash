@@ -1,22 +1,47 @@
 #!/system/bin/sh
-# Magisk/KernelSU module late-start hook. Mirror the App's boot script: wait for
-# Android Netd to install a real default route, then retry a bounded number of times.
-MODDIR="${0%/*}"
-sleep 20
-if [ -f /data/adb/mihomo_tproxy/auto_start ]; then
-  n=0
-  while [ $n -lt 30 ]; do
-    if ip rule show 2>/dev/null | grep -q '^31000:.*lookup'; then break; fi
-    sleep 3
-    n=$((n+1))
-  done
-  n=0
-  while [ $n -lt 3 ]; do
-    sh /data/adb/mihomo_tproxy/ctl.sh start
-    sleep 2
-    if sh /data/adb/mihomo_tproxy/ctl.sh status 2>/dev/null | grep -q running; then exit 0; fi
-    sleep $((5 * (n + 1)))
-    n=$((n+1))
-  done
-  exit 1
+# Magisk/KernelSU module late-start hook. Wait for Android boot completion and
+# an active physical network before starting the core, then retry bounded times.
+DIR=/data/adb/mihomo_tproxy
+CTL=$DIR/ctl.sh
+
+[ -f "$DIR/auto_start" ] || exit 0
+[ -f "$CTL" ] || exit 0
+
+# 1) Wait for Android boot_completed (up to 90s) so Netd & connectivity are up.
+n=0
+while [ $n -lt 45 ]; do
+  [ "$(getprop sys.boot_completed 2>/dev/null)" = "1" ] && break
+  sleep 2
+  n=$((n+1))
+done
+sleep 5
+
+# 2) Wait for a real physical uplink rule (supports Android 10..17, up to 90s).
+n=0
+while [ $n -lt 30 ]; do
+  if ip -4 rule show 2>/dev/null | grep -qE '^31000:.*lookup|from all lookup (wlan|wifi|rmnet|ccmni|wwan|pdp|eth|usb|rndis)'; then
+    break
+  fi
+  sleep 3
+  n=$((n+1))
+done
+
+# 3) Already running (e.g. started by the App)? Nothing to do.
+if sh "$CTL" status 2>/dev/null | grep -q running; then
+  exit 0
 fi
+
+# 4) Bounded start retries; if every attempt fails, clean up routing so the phone stays online.
+n=0
+while [ $n -lt 3 ]; do
+  sh "$CTL" start
+  sleep 2
+  if sh "$CTL" status 2>/dev/null | grep -q running; then
+    exit 0
+  fi
+  sleep $((5 * (n + 1)))
+  n=$((n+1))
+done
+
+sh "$CTL" cleanup >/dev/null 2>&1
+exit 1

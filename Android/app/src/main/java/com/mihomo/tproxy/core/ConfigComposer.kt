@@ -85,16 +85,24 @@ object ConfigComposer {
 
     // ---------------------------------------------------------------- header
 
+    /**
+     * System UIDs for Android tethering DNS proxy (AID_DNS_TETHER = 1051) and
+     * NetworkStack (AID_NETWORK_STACK = 1073). Excluding them from the TUN ensures:
+     * 1) hotspot clients receive real DNS IPs instead of 198.18.x.x fake-ips, and
+     * 2) sing-tun emits uidrange rules so forwarded hotspot traffic bypasses TUN
+     *    and uses Android's native tether routing while phone apps stay on fake-ip.
+     */
+    private val TETHER_EXCLUDE_UIDS = setOf(1051, 1073)
+
     private fun dnsServers(s: ProxySettings): List<String> {
         val primary = when (s.dnsPreset) {
-            "google" -> listOf("https://dns.google/dns-query", "8.8.8.8")
-            "cf" -> listOf("https://cloudflare-dns.com/dns-query", "1.1.1.1")
+            "google" -> listOf("https://8.8.8.8/dns-query", "8.8.8.8")
+            "cf" -> listOf("https://1.1.1.1/dns-query", "1.1.1.1")
             "custom" -> s.customDns.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
                 .ifEmpty { listOf("https://dns.alidns.com/dns-query") }
             else -> listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query")
         }
-        // a domestic fallback keeps resolution alive when the chosen (foreign) DNS is unreachable
-        return (primary + listOf("https://dns.alidns.com/dns-query", "223.5.5.5")).distinct()
+        return (primary + listOf("https://dns.alidns.com/dns-query", "223.5.5.5", "119.29.29.29")).distinct()
     }
 
     private fun header(s: ProxySettings): String {
@@ -141,31 +149,39 @@ object ConfigComposer {
         b.append("  auto-route: true\n")
         b.append("  auto-detect-interface: true\n")
         b.append("  dns-hijack:\n    - any:53\n")
-        if (s.perAppEnabled && s.perAppUids.isNotEmpty()) {
-            val key = if (s.perAppWhitelist) "include-uid" else "exclude-uid"
-            b.append("  ").append(key).append(":\n")
+        if (s.perAppEnabled && s.perAppWhitelist && s.perAppUids.isNotEmpty()) {
+            b.append("  include-uid:\n")
             s.perAppUids.sorted().forEach { b.append("    - ").append(it).append("\n") }
+        } else {
+            val excluded = if (s.perAppEnabled && !s.perAppWhitelist) {
+                TETHER_EXCLUDE_UIDS + s.perAppUids
+            } else {
+                TETHER_EXCLUDE_UIDS
+            }
+            b.append("  exclude-uid:\n")
+            excluded.sorted().forEach { b.append("    - ").append(it).append("\n") }
         }
         b.append("  mtu: ").append(s.mtu).append("\n")
         b.append("dns:\n")
         b.append("  enable: true\n")
         b.append("  listen: 127.0.0.1:1053\n")
         b.append("  ipv6: ").append(s.ipv6).append("\n")
-        // redir-host 而不是 fake-ip：fake-ip 返回的 198.18.x.x 会泄漏给热点设备，
-        // 它们的流量不进 TUN，假地址在公网不通，导致连上热点却没有网络。
-        b.append("  enhanced-mode: redir-host\n")
+        // fake-ip lets blocked/foreign domains resolve in 0ms and be resolved remotely
+        // on the proxy node without DNS deadlock or pollution; hotspot clients bypass
+        // TUN via exclude-uid (1051/1073) so they always get real IPs and stay online.
+        b.append("  enhanced-mode: fake-ip\n")
         b.append("  fake-ip-range: 198.18.0.1/16\n")
-        b.append("  respect-rules: true\n")
+        b.append("  respect-rules: false\n")
         b.append("  fake-ip-filter:\n")
         listOf(
-            "geosite:geolocation-!cn",
+            "geosite:cn", "geosite:private",
             "*.lan", "*.local", "*.localdomain", "localhost.ptlogin2.qq.com",
             "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com", "ntp.*.com",
             "+.srv.nintendo.net", "+.stun.playstation.net", "xbox.*.microsoft.com",
             "+.battlenet.com.cn", "+.wotgame.cn", "+.stun.*"
         ).forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
         b.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
-        b.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  proxy-server-nameserver:\n    - \"https://dns.alidns.com/dns-query\"\n    - 223.5.5.5\n    - 119.29.29.29\n")
         b.append("  direct-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n    - \"https://dns.alidns.com/dns-query\"\n")
         b.append("  direct-nameserver-follow-policy: false\n")
         b.append("  nameserver:\n")
@@ -179,19 +195,20 @@ object ConfigComposer {
 
     private fun adProviderRules(s: ProxySettings): List<String> =
         if (!s.adBlock || s.adSources.isEmpty()) emptyList()
-        else s.adSources.indices.map { "RULE-SET,ad" + it + ",REJECT" }
+        else s.adSources.indices.map { "RULE-SET,tc_ad" + it + ",REJECT" }
 
-    private fun providerBlock(s: ProxySettings): String {
+    private fun providerBlock(s: ProxySettings, indent: String = "  "): String {
         if (!s.adBlock || s.adSources.isEmpty()) return ""
+        val sub = indent + "  "
         val b = StringBuilder("rule-providers:\n")
         s.adSources.forEachIndexed { i, src ->
-            b.append("  ad").append(i).append(":\n")
-            b.append("    type: http\n")
-            b.append("    behavior: ").append(src.behavior).append("\n")
-            b.append("    format: ").append(src.format).append("\n")
-            b.append("    url: ").append(Yaml.quote(src.url)).append("\n")
-            b.append("    path: ./ad").append(i).append(".yaml\n")
-            b.append("    interval: ").append(s.adUpdateHours.coerceIn(1, 168) * 3600).append("\n")
+            b.append(indent).append("tc_ad").append(i).append(":\n")
+            b.append(sub).append("type: http\n")
+            b.append(sub).append("behavior: ").append(src.behavior).append("\n")
+            b.append(sub).append("format: ").append(src.format).append("\n")
+            b.append(sub).append("url: ").append(Yaml.quote(src.url)).append("\n")
+            b.append(sub).append("path: ./tc_ad").append(i).append(".yaml\n")
+            b.append(sub).append("interval: ").append(s.adUpdateHours.coerceIn(1, 168) * 3600).append("\n")
         }
         return b.toString()
     }
@@ -199,21 +216,29 @@ object ConfigComposer {
     /** Adds (or merges into) a top level rule-providers: key. */
     private fun withProviders(text: String, s: ProxySettings): String {
         if (!s.adBlock || s.adSources.isEmpty()) return text
-        val block = providerBlock(s)
-        val entries = block.removePrefix("rule-providers:\n").trimEnd()
         val lines = text.lines().toMutableList()
         val inlineIdx = lines.indexOfFirst { it.matches(Regex("^rule-providers:\\s*\\{\\s*\\}\\s*(?:#.*)?$")) }
         if (inlineIdx >= 0) {
+            val entries = providerBlock(s, "  ").removePrefix("rule-providers:\n").trimEnd()
             lines[inlineIdx] = "rule-providers:"
             lines.add(inlineIdx + 1, entries)
             return lines.joinToString("\n")
         }
         val idx = lines.indexOfFirst { it.matches(Regex("^rule-providers:\\s*(?:#.*)?$")) }
         return if (idx >= 0) {
+            var indent = "  "
+            for (i in idx + 1 until lines.size) {
+                val l = lines[i]
+                if (l.isBlank() || l.trimStart().startsWith("#")) continue
+                if (!l.startsWith(" ") && !l.startsWith("\t")) break
+                val m = Regex("""^([ \t]+)\S""").find(l)
+                if (m != null) { indent = m.groupValues[1]; break }
+            }
+            val entries = providerBlock(s, indent).removePrefix("rule-providers:\n").trimEnd()
             lines.add(idx + 1, entries)
             lines.joinToString("\n")
         } else {
-            text.trimEnd() + "\n\n" + block
+            text.trimEnd() + "\n\n" + providerBlock(s)
         }
     }
 
@@ -480,7 +505,8 @@ object ConfigComposer {
             // Provider-only configs still need the same managed rule pipeline. Keeping
             // the original nodes/providers does not make custom or ad rules optional.
             var stripped = withProviders(Yaml.stripManaged(text).trim(), s)
-            val top = customRules(s.customRulesTop) + adProviderRules(s) + adRules(s)
+            val ipv6Rule = if (!s.ipv6) listOf("IP-CIDR6,::/0,REJECT") else emptyList()
+            val top = customRules(s.customRulesTop) + adProviderRules(s) + adRules(s) + ipv6Rule
             if (top.isNotEmpty()) stripped = Yaml.insertRules(stripped, top)
             val bottom = customRules(s.customRulesBottom)
             if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)
@@ -506,7 +532,8 @@ object ConfigComposer {
                 smart += "GEOSITE,cn,DIRECT"
             }
         }
-        val extraRules = customRules(s.customRulesTop) + playCdn + adProviderRules(s) + adRules(s) + smart
+        val ipv6Rule = if (!s.ipv6) listOf("IP-CIDR6,::/0,REJECT") else emptyList()
+        val extraRules = customRules(s.customRulesTop) + playCdn + adProviderRules(s) + adRules(s) + ipv6Rule + smart
         if (extraRules.isNotEmpty()) stripped = Yaml.insertRules(stripped, extraRules)
         val bottom = customRules(s.customRulesBottom)
         if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)

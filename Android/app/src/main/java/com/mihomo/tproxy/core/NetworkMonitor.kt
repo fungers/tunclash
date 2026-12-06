@@ -154,32 +154,39 @@ object NetworkRecovery {
         api: MihomoApi,
         transportLabel: String,
         interfaceName: String = "",
-        probeTimeoutMs: Int = 2000
+        probeTimeoutMs: Int = 2000,
+        forceFlush: Boolean = false
     ): NetworkRecoveryResult = coroutineScope {
         val t0 = System.nanoTime()
         // If root-side ctl.sh netwatch already rebound Mihomo to this exact uplink while the app
-        // was backgrounded/frozen, skip duplicate connection drops and stale in-app banners.
+        // was backgrounded/frozen, skip duplicate connection drops — EXCEPT when the same
+        // interface changed IP/SSID or recovered from a drop (forceFlush = true), where old
+        // sockets are dead even though interface-name stayed identical.
         val physical = isPhysicalUplink(interfaceName)
+        var alreadyBound = false
         if (physical) {
             val liveIface = api.configs()?.optString("interface-name").orEmpty()
             if (liveIface == interfaceName) {
-                val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
-                return@coroutineScope NetworkRecoveryResult(
-                    transportLabel = transportLabel,
-                    interfaceName = interfaceName,
-                    elapsedMs = elapsedMs,
-                    reboundInterface = false,
-                    closedConnections = false,
-                    flushedDns = false,
-                    probedGroups = 0,
-                    alreadyHandled = true
-                )
+                alreadyBound = true
+                if (!forceFlush) {
+                    val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
+                    return@coroutineScope NetworkRecoveryResult(
+                        transportLabel = transportLabel,
+                        interfaceName = interfaceName,
+                        elapsedMs = elapsedMs,
+                        reboundInterface = false,
+                        closedConnections = false,
+                        flushedDns = false,
+                        probedGroups = 0,
+                        alreadyHandled = true
+                    )
+                }
             }
         }
-        // Android Netd flips ip rule 31000 without always waking sing-tun's netlink monitor
+        // Android Netd flips default ip rules without always waking sing-tun's netlink monitor
         // (which can stall on the dead interface for 30s). Rebind Mihomo's outbound interface first.
         val rebound = if (physical) {
-            api.setInterfaceName(interfaceName)
+            if (alreadyBound) true else api.setInterfaceName(interfaceName)
         } else {
             false
         }
@@ -224,7 +231,22 @@ object NetworkRecovery {
 
     internal fun currentGroup(api: MihomoApi): String? {
         val proxies = api.proxies()?.optJSONObject("proxies") ?: return null
-        var name = "🚀 节点选择"
+        var name = if (proxies.has(ConfigComposer.TARGET)) {
+            ConfigComposer.TARGET
+        } else {
+            var fallback: String? = null
+            val keys = proxies.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                if (k == "GLOBAL") continue
+                val obj = proxies.optJSONObject(k) ?: continue
+                if (obj.optString("type") == "Selector") {
+                    fallback = k
+                    break
+                }
+            }
+            fallback ?: return null
+        }
         // A Selector can contain nested groups and /group/delay would recursively
         // probe all of them. Follow the active chain and probe only an automatic
         // URLTest/Fallback/LoadBalance group, never the Selector itself.
@@ -254,23 +276,44 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
     private val debouncer = NetworkSwitchDebouncer(scope, debounceMs, onNetworkSwitched)
     private var registered = false
 
-    private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            emit(network, cm?.getNetworkCapabilities(network), cm?.getLinkProperties(network))
-        }
+    private val callback: ConnectivityManager.NetworkCallback =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
+                override fun onAvailable(network: Network) {
+                    emit(network, cm?.getNetworkCapabilities(network), cm?.getLinkProperties(network))
+                }
 
-        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
-            emit(network, caps, cm?.getLinkProperties(network))
-        }
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    emit(network, caps, cm?.getLinkProperties(network))
+                }
 
-        override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
-            emit(network, cm?.getNetworkCapabilities(network), linkProperties)
-        }
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    emit(network, cm?.getNetworkCapabilities(network), linkProperties)
+                }
 
-        override fun onLost(network: Network) {
-            debouncer.onNetworkLost()
+                override fun onLost(network: Network) {
+                    debouncer.onNetworkLost()
+                }
+            }
+        } else {
+            object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    emit(network, cm?.getNetworkCapabilities(network), cm?.getLinkProperties(network))
+                }
+
+                override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+                    emit(network, caps, cm?.getLinkProperties(network))
+                }
+
+                override fun onLinkPropertiesChanged(network: Network, linkProperties: LinkProperties) {
+                    emit(network, cm?.getNetworkCapabilities(network), linkProperties)
+                }
+
+                override fun onLost(network: Network) {
+                    debouncer.onNetworkLost()
+                }
+            }
         }
-    }
 
     private fun emit(network: Network, caps: NetworkCapabilities?, lp: LinkProperties?) {
         val label = transportLabel(caps)

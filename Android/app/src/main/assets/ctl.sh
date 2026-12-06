@@ -6,6 +6,7 @@ CFG=$DIR/data/config.yaml
 LOGF=$DIR/logs/core.log
 PIDF=$DIR/run/core.pid
 WATCH_PIDF=$DIR/run/netwatch.pid
+START_LOCK=$DIR/run/start.lock
 TUN=mihomo0
 
 is_running() {
@@ -18,24 +19,29 @@ is_running() {
   return 0
 }
 
-cleanup_rules() {
-  # sing-tun allocates a whole block of rules from iproute2-rule-index (default 9000
-  # upwards, both families). A crash or force-kill can leave part of that block behind,
-  # which then poisons the next start's uplink detection. Drop every rule that still
-  # points at our table instead of only the three prefs older builds used.
+cleanup_rules_family() {
+  fam="$1"
   guard=0
   while [ $guard -lt 80 ]; do
     guard=$((guard+1))
-    pref=$(ip rule show 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*lookup 2022.*/\1/p' | head -n 1)
+    pref=$(ip "$fam" rule show 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*lookup 2022.*/\1/p' | head -n 1)
     [ -n "$pref" ] || break
-    ip rule del pref "$pref" 2>/dev/null || break
+    ip "$fam" rule del pref "$pref" 2>/dev/null || break
   done
-  while ip rule del pref 9000 2>/dev/null; do :; done
-  while ip rule del pref 9001 2>/dev/null; do :; done
-  while ip rule del pref 9010 2>/dev/null; do :; done
-  ip route flush table 2022 2>/dev/null
-  ip link set mihomo0 down 2>/dev/null
-  ip link del mihomo0 2>/dev/null
+  while ip "$fam" rule del pref 9000 2>/dev/null; do :; done
+  while ip "$fam" rule del pref 9001 2>/dev/null; do :; done
+  while ip "$fam" rule del pref 9010 2>/dev/null; do :; done
+  ip "$fam" route flush table 2022 2>/dev/null
+}
+
+cleanup_rules() {
+  # sing-tun allocates policy rules in BOTH IPv4 and IPv6 families (from pref 9000
+  # upwards pointing at table 2022). Missing IPv6 cleanup leaves stale blackhole
+  # rules after crashes/restarts/stops, causing IPv6-capable networks to stall.
+  cleanup_rules_family -4
+  cleanup_rules_family -6
+  ip link set $TUN down 2>/dev/null
+  ip link del $TUN 2>/dev/null
   return 0
 }
 
@@ -99,12 +105,12 @@ cleanup_ipv6() {
 }
 
 # ---------- root-side network handoff watcher ----------
-# Android Netd switches Wi-Fi <-> Cellular by rewriting ip rule 31000 without
+# Android Netd switches Wi-Fi <-> Cellular by rewriting default ip rules without
 # always triggering sing-tun's netlink route monitor (which otherwise stalls for
-# ~30s on the dead interface). This watcher detects the new uplink interface
+# ~30s on the dead interface). This watcher detects the live uplink interface
 # within ~1s even when the app is killed or frozen by Android/HyperOS Doze,
-# immediately rebinds Mihomo via PATCH /configs {"interface-name": ...}, and
-# delivers an optional 4s auto-dismissing background notification.
+# immediately rebinds Mihomo via PATCH /configs {"interface-name": ...},
+# self-heals stale/missing bindings, and delivers an optional background notice.
 
 cfg_port() {
   p=$(sed -n 's/^external-controller:[[:space:]]*.*:\([0-9][0-9]*\).*/\1/p' "$CFG" 2>/dev/null | head -n 1)
@@ -137,21 +143,105 @@ raw_http() {
   fi
 }
 
-default_uplink_iface() {
-  # Android Netd default network rule (priority 31000; fallback to highest-pref cellular/wifi lookup)
-  iface=$(ip rule show 2>/dev/null | sed -n 's/^31000:.*lookup \([^ ]*\).*/\1/p' | head -n 1)
-  if [ -z "$iface" ]; then
-    iface=$(ip rule show 2>/dev/null | sed -n 's/.*lookup \(\(wlan\|rmnet\|ccmni\|eth\|usb\|rndis\)[^ ]*\).*/\1/p' | tail -n 1)
+# Returns 0 only when the Mihomo controller actually replied with HTTP 2xx.
+raw_http_ok() {
+  method="$1"
+  path="$2"
+  body="$3"
+  port="$(cfg_port)"
+  sec="$(cfg_secret)"
+  blen=$(printf '%s' "$body" | wc -c | tr -d ' ')
+  if command -v curl >/dev/null 2>&1; then
+    if [ "$blen" -gt 0 ]; then
+      curl -fsS -m 3 -X "$method" -H "Authorization: Bearer $sec" -H "Content-Type: application/json" -d "$body" "http://127.0.0.1:$port$path" >/dev/null 2>&1
+    else
+      curl -fsS -m 3 -X "$method" -H "Authorization: Bearer $sec" "http://127.0.0.1:$port$path" >/dev/null 2>&1
+    fi
+    return $?
   fi
-  case "$iface" in
-    ""|local|main|default|local_network|mihomo0|tun*|dummy*|*_local) echo "" ;;
-    *) echo "$iface" ;;
+  resp=""
+  if command -v nc >/dev/null 2>&1; then
+    resp=$(printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+      "$method" "$path" "$port" "$sec" "$blen" "$body" | nc -w 3 127.0.0.1 "$port" 2>/dev/null | head -n 1)
+  elif command -v toybox >/dev/null 2>&1; then
+    resp=$(printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+      "$method" "$path" "$port" "$sec" "$blen" "$body" | toybox nc -w 3 127.0.0.1 "$port" 2>/dev/null | head -n 1)
+  else
+    return 1
+  fi
+  case "$resp" in
+    *" 200"*|*" 204"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+is_physical_iface() {
+  case "$1" in
+    wlan*|wifi*|rmnet*|ccmni*|wwan*|pdp*|eth*|usb*|rndis*) return 0 ;;
+    *) return 1 ;;
   esac
 }
 
 iface_ipv4() {
   [ -n "$1" ] || return 0
   ip -4 addr show dev "$1" scope global 2>/dev/null | sed -n 's/.*inet \([^/ ]*\).*/\1/p' | head -n 1
+}
+
+iface_ipv6() {
+  [ -n "$1" ] || return 0
+  ip -6 addr show dev "$1" scope global 2>/dev/null | sed -n 's/.*inet6 \([^/ ]*\).*/\1/p' | head -n 1
+}
+
+iface_has_ip() {
+  [ -n "$(iface_ipv4 "$1")" ] || [ -n "$(iface_ipv6 "$1")" ]
+}
+
+# Pure POSIX/Toybox uplink detection (no GNU sed `\|` extensions, works across
+# Android 10..17 where Netd's default rule pref may be 31000, 29000, or 22000).
+default_uplink_iface() {
+  rules="$(ip -4 rule show 2>/dev/null)"
+  # 1) Android 13+ Netd default network rule at pref 31000
+  iface=$(printf '%s\n' "$rules" | sed -n 's/^31000:.*lookup \([^ ]*\).*/\1/p' | head -n 1)
+  if is_physical_iface "$iface"; then
+    echo "$iface"
+    return 0
+  fi
+
+  # 2) Any unconditional "from all lookup <phys>" rule (covers Android 10-12 & vendor ROMs)
+  cand=""
+  best=""
+  old_ifs="$IFS"
+  IFS='
+'
+  for line in $rules; do
+    case "$line" in
+      *"lookup 2022"*|*"lookup local"*|*"lookup main"*|*"lookup default"*|*"lookup local_network"*) continue ;;
+      *"uidrange"*|*"fwmark"*|*"iif "*)
+        tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
+        if is_physical_iface "$tbl" && iface_has_ip "$tbl"; then
+          cand="$tbl"
+        fi
+        continue
+        ;;
+      *"from all"*"lookup "*)
+        tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
+        if is_physical_iface "$tbl"; then
+          best="$tbl"
+        fi
+        ;;
+    esac
+  done
+  IFS="$old_ifs"
+
+  if [ -n "$best" ]; then
+    echo "$best"
+    return 0
+  fi
+  if [ -n "$cand" ]; then
+    echo "$cand"
+    return 0
+  fi
+  echo ""
 }
 
 iface_label() {
@@ -184,6 +274,15 @@ notify_handoff() {
   fi
 }
 
+rebind_uplink() {
+  target_if="$1"
+  [ -n "$target_if" ] || return 1
+  raw_http_ok PATCH /configs "{\"interface-name\":\"$target_if\"}" || return 1
+  raw_http DELETE /connections "" >/dev/null
+  raw_http POST /cache/dns/flush "" >/dev/null
+  return 0
+}
+
 stop_netwatch() {
   if [ -f "$WATCH_PIDF" ]; then
     WP=$(cat "$WATCH_PIDF" 2>/dev/null)
@@ -211,6 +310,7 @@ netwatch_loop() {
         echo "level=info msg=\"[log] rotated core.log at $log_size bytes\"" >> "$LOGF"
       fi
     fi
+
     cur_if="$(default_uplink_iface)"
     cur_ip="$(iface_ipv4 "$cur_if")"
     if [ -n "$cur_if" ] && { [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ]; }; then
@@ -219,17 +319,36 @@ netwatch_loop() {
       sleep 1
       cur_if="$(default_uplink_iface)"
       cur_ip="$(iface_ipv4 "$cur_if")"
-      prev_if="$cur_if"
-      prev_ip="$cur_ip"
       [ -n "$cur_if" ] || continue
+      same_if=0
+      [ "$cur_if" = "$prev_if" ] && same_if=1
       live_cfg="$(raw_http GET /configs "")"
-      # Skip duplicate close if the app already rebound Mihomo to this exact interface.
-      if ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
-        raw_http PATCH /configs "{\"interface-name\":\"$cur_if\"}" >/dev/null
-        raw_http DELETE /connections "" >/dev/null
-        raw_http POST /cache/dns/flush "" >/dev/null
-        echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
-        notify_handoff "$cur_if"
+      # Rebind when switching interfaces, OR when the same interface got a new IP
+      # (e.g. Wi-Fi AP roam / DHCP renewal), where old sockets are dead even though
+      # interface-name stayed identical.
+      if [ "$same_if" = "1" ] || ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
+        if rebind_uplink "$cur_if"; then
+          prev_if="$cur_if"
+          prev_ip="$cur_ip"
+          echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
+          [ "$same_if" = "0" ] && notify_handoff "$cur_if"
+        else
+          echo "level=warning msg=\"[netwatch] failed to rebind outbound interface => $cur_if; will retry\"" >> "$LOGF"
+        fi
+      else
+        prev_if="$cur_if"
+        prev_ip="$cur_ip"
+      fi
+    elif [ -n "$cur_if" ] && [ $((tick % 10)) -eq 0 ]; then
+      # Periodic self-heal: if Mihomo lost its interface binding (e.g. cold boot
+      # before network was ready, or a config reload cleared interface-name), pin it.
+      live_cfg="$(raw_http GET /configs "")"
+      if [ -n "$live_cfg" ] && ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
+        if rebind_uplink "$cur_if"; then
+          prev_if="$cur_if"
+          prev_ip="$cur_ip"
+          echo "level=info msg=\"[netwatch] self-healed outbound interface => $cur_if ($cur_ip)\"" >> "$LOGF"
+        fi
       fi
     fi
   done
@@ -262,13 +381,44 @@ start_netwatch() {
 pin_uplink() {
   up_if=$(default_uplink_iface)
   if [ -n "$up_if" ]; then
-    raw_http PATCH /configs "{\"interface-name\":\"$up_if\"}" >/dev/null
+    raw_http_ok PATCH /configs "{\"interface-name\":\"$up_if\"}" &&
+      echo "level=info msg=\"[start] pinned outbound interface => $up_if\"" >> "$LOGF"
   fi
   return 0
 }
 
+acquire_start_lock() {
+  mkdir -p "$DIR/run" 2>/dev/null
+  # Clear stale lock left by a hard reboot or killed shell (>45s old)
+  if [ -d "$START_LOCK" ]; then
+    lock_mtime=$(stat -c %Y "$START_LOCK" 2>/dev/null)
+    now_ts=$(date +%s 2>/dev/null)
+    case "$lock_mtime" in ''|*[!0-9]*) lock_mtime=0 ;; esac
+    case "$now_ts" in ''|*[!0-9]*) now_ts=0 ;; esac
+    if [ "$now_ts" -gt 0 ] && [ $((now_ts - lock_mtime)) -gt 45 ]; then
+      rmdir "$START_LOCK" 2>/dev/null
+    fi
+  fi
+  tries=0
+  while ! mkdir "$START_LOCK" 2>/dev/null; do
+    tries=$((tries+1))
+    [ $tries -ge 30 ] && return 1
+    sleep 0.5
+  done
+  return 0
+}
+
+release_start_lock() {
+  rmdir "$START_LOCK" 2>/dev/null
+}
+
 start() {
-  if is_running; then echo "already running"; return 0; fi
+  acquire_start_lock || { echo "start busy"; return 1; }
+  if is_running; then
+    release_start_lock
+    echo "already running"
+    return 0
+  fi
   rm -f "$PIDF"
   stop_netwatch
   cleanup_ipv6
@@ -276,25 +426,42 @@ start() {
   mkdir -p $DIR/run $DIR/logs $DIR/data
   if [ -f "$LOGF" ]; then mv -f "$LOGF" "$LOGF.old"; fi
   preflight_conflicts
-  cd $DIR/data || return 1
+  cd $DIR/data || { release_start_lock; return 1; }
   nohup $BIN -d $DIR/data -f $CFG >> $LOGF 2>&1 &
   echo $! > $PIDF
   i=0
-  while [ $i -lt 80 ]; do
+  while [ $i -lt 120 ]; do
     if grep -q "RESTful API listening" $LOGF 2>/dev/null; then
       block_tun_ipv6
       pin_uplink
       start_netwatch
+      release_start_lock
       echo started
       return 0
     fi
-    if ! kill -0 $(cat $PIDF 2>/dev/null) 2>/dev/null; then echo "exit early"; return 1; fi
+    if ! kill -0 $(cat $PIDF 2>/dev/null) 2>/dev/null; then
+      cleanup_ipv6
+      cleanup_rules
+      rm -f "$PIDF"
+      release_start_lock
+      echo "exit early"
+      return 1
+    fi
     sleep 0.1
     i=$((i+1))
   done
+  if ! is_running; then
+    cleanup_ipv6
+    cleanup_rules
+    rm -f "$PIDF"
+    release_start_lock
+    echo "start timeout"
+    return 1
+  fi
   block_tun_ipv6
   pin_uplink
   start_netwatch
+  release_start_lock
   echo started
   return 0
 }
@@ -311,8 +478,10 @@ stop() {
   fi
   pkill -TERM -f "$BIN" 2>/dev/null
   sleep 0.3
+  pkill -9 -f "$BIN" 2>/dev/null
   cleanup_ipv6
   cleanup_rules
+  release_start_lock
   echo stopped
 }
 
@@ -321,7 +490,8 @@ case "$1" in
   stop) stop ;;
   restart) stop; sleep 0.5; start ;;
   status) if is_running; then echo running; else echo stopped; fi ;;
-  cleanup) stop_netwatch; cleanup_ipv6; cleanup_rules; echo cleaned ;;
+  cleanup) stop_netwatch; cleanup_ipv6; cleanup_rules; release_start_lock; echo cleaned ;;
+  sync-ipv6) cleanup_ipv6; block_tun_ipv6; echo synced ;;
   netwatch) netwatch_loop ;;
-  *) echo "usage: $0 start|stop|restart|status|cleanup" ;;
+  *) echo "usage: $0 start|stop|restart|status|cleanup|sync-ipv6" ;;
 esac

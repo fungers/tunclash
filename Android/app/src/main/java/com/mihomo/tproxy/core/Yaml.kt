@@ -6,9 +6,10 @@ object Yaml {
     val MANAGED_KEYS = setOf(
         "port", "socks-port", "mixed-port", "redir-port", "tproxy-port",
         "allow-lan", "bind-address", "mode", "log-level", "ipv6",
-        "external-controller", "external-ui", "secret", "tun", "dns", "profile",
-        "geodata-mode", "geo-auto-update", "find-process-mode", "unified-delay",
-        "tcp-concurrent", "interface-name", "routing-mark", "geox-url",
+        "external-controller", "external-controller-tls", "external-controller-unix",
+        "external-controller-pipe", "external-ui", "secret", "tun", "dns", "profile",
+        "sniffer", "geodata-mode", "geo-auto-update", "find-process-mode",
+        "unified-delay", "tcp-concurrent", "interface-name", "routing-mark", "geox-url",
         "global-client-fingerprint", "keep-alive-interval", "keep-alive-idle"
     )
 
@@ -16,9 +17,10 @@ object Yaml {
 
     /** Removes every top level key we generate ourselves, keeps everything else. */
     fun stripManaged(yaml: String): String {
+        val clean = yaml.removePrefix("\uFEFF")
         val out = StringBuilder()
         var skipping = false
-        for (line in yaml.lines()) {
+        for (line in clean.lines()) {
             val m = topKey.find(line)
             if (m != null && !line.startsWith(" ") && !line.startsWith("\t")) {
                 skipping = m.groupValues[1] in MANAGED_KEYS
@@ -91,28 +93,31 @@ object Yaml {
      * its original indentation so it can be re-emitted verbatim.
      */
     fun proxyBlocks(yaml: String): List<String> {
-        val lines = yaml.lines()
-        val start = lines.indexOfFirst { it.matches(Regex("""^proxies:\s*$""")) }
+        val lines = yaml.removePrefix("\uFEFF").lines()
+        val start = lines.indexOfFirst { it.matches(Regex("""^proxies:\s*(?:#.*)?$""")) }
         if (start < 0) return emptyList()
         var end = lines.size
         for (i in start + 1 until lines.size) {
             val l = lines[i]
-            if (l.isNotBlank() && !l.startsWith(" ") && !l.startsWith("#")) { end = i; break }
+            if (l.isNotBlank() && !l.startsWith(" ") && !l.startsWith("\t") && !l.startsWith("#")) { end = i; break }
         }
         val body = lines.subList(start + 1, end)
-        val dash = Regex("""^(\s*)-\s+""")
+        val dash = Regex("""^([ \t]*)-\s+""")
+        var itemIndent: Int? = null
         val items = mutableListOf<MutableList<String>>()
         var current: MutableList<String>? = null
         for (l in body) {
             val m = dash.find(l)
-            if (m != null) {
+            val indent = m?.groupValues?.get(1)?.length
+            if (m != null && (itemIndent == null || indent == itemIndent)) {
+                if (itemIndent == null) itemIndent = indent
                 current = mutableListOf(l)
                 items.add(current)
             } else {
                 val cur = current
                 if (cur != null) {
                     cur.add(l)
-                } else if (l.isNotBlank()) {
+                } else if (l.isNotBlank() && !l.trimStart().startsWith("#")) {
                     val nl = mutableListOf(l)
                     items.add(nl)
                     current = nl
@@ -165,8 +170,9 @@ object Yaml {
 
     fun rename(block: String, newName: String): String {
         if (isFlow(block)) {
-            val re = Regex("""(name[ \t]*:[ \t]*)('[^']*'|"[^"]*"|[^,}]*)""")
-            return re.replace(block, "$1" + quote(newName))
+            val re = Regex("""((?:^|[{,\s])name[ \t]*:[ \t]*)('[^']*'|"[^"]*"|[^,}]*)""")
+            val m = re.find(block) ?: return block
+            return block.replaceRange(m.range, m.groupValues[1] + quote(newName))
         }
         val re = Regex("""^([ \t]*(?:-[ \t]+)?)name:[ \t]*.*$""", RegexOption.MULTILINE)
         val m = re.find(block) ?: return block

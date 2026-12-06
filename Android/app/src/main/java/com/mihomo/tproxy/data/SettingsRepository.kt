@@ -86,8 +86,23 @@ class SettingsRepository(
         synchronized(writeLock) {
             _settings.value = normalized
         }
-        val encoded = encodeSettings(normalized)
-        scope.launch { dataStore.edit { it[KEY_SETTINGS] = encoded } }
+        scope.launch { dataStore.edit { it[KEY_SETTINGS] = encodeSettings(_settings.value) } }
+    }
+
+    fun setSecret(newSecret: String) {
+        val clean = newSecret.trim()
+        if (clean.isBlank()) return
+        synchronized(writeLock) {
+            if (_secret.value == clean) return
+            _secret.value = clean
+            _settings.value = _settings.value.copy(secret = clean)
+        }
+        scope.launch {
+            dataStore.edit {
+                it[KEY_SECRET] = _secret.value
+                it[KEY_SETTINGS] = encodeSettings(_settings.value)
+            }
+        }
     }
 
     fun setPaused(paused: Boolean) {

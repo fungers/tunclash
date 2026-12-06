@@ -38,8 +38,9 @@ class ProfileRepository(
         require(content.isNotBlank() || previousContent.isBlank()) { "订阅返回空内容，已保留原配置" }
         val trimmed = content.trimStart()
         require(!trimmed.startsWith("<")) { "订阅返回的是网页而非代理配置，已保留原配置" }
+        val expanded = com.mihomo.tproxy.core.ShareLinks.expand(trimmed)
         val recognized = trimmed.contains("proxies:") || trimmed.contains("proxy-providers:") ||
-            trimmed.contains("proxy-groups:") || com.mihomo.tproxy.core.ShareLinks.looksLikeLinks(trimmed)
+            trimmed.contains("proxy-groups:") || com.mihomo.tproxy.core.ShareLinks.looksLikeLinks(expanded)
         require(recognized) { "订阅内容不是有效的 Clash 配置或节点链接，已保留原配置" }
     }
 

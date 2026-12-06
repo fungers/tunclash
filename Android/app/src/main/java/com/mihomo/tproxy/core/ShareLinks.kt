@@ -138,8 +138,8 @@ object ShareLinks {
         val at = body.lastIndexOf('@')
         if (at < 0) return null
         val uuid = body.substring(0, at)
-        val hostport = body.substring(at + 1).substringBefore('/')
-        val host = hostport.substringBeforeLast(':')
+        val hostport = body.substring(at + 1).substringBefore('?').substringBefore('/')
+        val host = hostport.substringBeforeLast(':').removeSurrounding("[", "]")
         val port = hostport.substringAfterLast(':').toIntOrNull() ?: 443
         val query = "https://x/?" + body.substringAfter('?', "")
         val net = q(query, "type").ifBlank { "tcp" }
@@ -188,8 +188,8 @@ object ShareLinks {
         val at = body.lastIndexOf('@')
         if (at < 0) return null
         val pwd = URLDecoder.decode(body.substring(0, at), "UTF-8")
-        val hostport = body.substring(at + 1).substringBefore('/')
-        val host = hostport.substringBeforeLast(':')
+        val hostport = body.substring(at + 1).substringBefore('?').substringBefore('/')
+        val host = hostport.substringBeforeLast(':').removeSurrounding("[", "]")
         val port = hostport.substringAfterLast(':').toIntOrNull() ?: 443
         val query = "https://x/?" + body.substringAfter('?', "")
         val sni = q(query, "sni").ifBlank { q(query, "peer") }.ifBlank { host }
@@ -293,8 +293,8 @@ object ShareLinks {
         val at = body.lastIndexOf('@')
         if (at < 0) return null
         val pwd = URLDecoder.decode(body.substring(0, at), "UTF-8")
-        val hostport = body.substring(at + 1).substringBefore('/')
-        val host = hostport.substringBeforeLast(':')
+        val hostport = body.substring(at + 1).substringBefore('?').substringBefore('/')
+        val host = hostport.substringBeforeLast(':').removeSurrounding("[", "]")
         val port = hostport.substringAfterLast(':').toIntOrNull() ?: 443
         val query = "https://x/?" + body.substringAfter('?', "")
         val extra = mutableListOf<String>()
@@ -318,8 +318,8 @@ object ShareLinks {
         val (body, frag) = nameAndFragment(rest)
         val at = body.lastIndexOf('@')
         if (at < 0) return null
-        val hostport = body.substring(at + 1).substringBefore('/')
-        val host = hostport.substringBeforeLast(':')
+        val hostport = body.substring(at + 1).substringBefore('?').substringBefore('/')
+        val host = hostport.substringBeforeLast(':').removeSurrounding("[", "]")
         val port = hostport.substringAfterLast(':').toIntOrNull() ?: 443
         val query = "https://x/?" + body.substringAfter('?', "")
         val extra = mutableListOf<String>()
@@ -342,8 +342,8 @@ object ShareLinks {
         val userInfo = body.substring(0, at)
         val uuid = URLDecoder.decode(userInfo.substringBefore(':'), "UTF-8")
         val pwd = URLDecoder.decode(userInfo.substringAfter(':', ""), "UTF-8")
-        val hostport = body.substring(at + 1).substringBefore('/')
-        val host = hostport.substringBeforeLast(':')
+        val hostport = body.substring(at + 1).substringBefore('?').substringBefore('/')
+        val host = hostport.substringBeforeLast(':').removeSurrounding("[", "]")
         val port = hostport.substringAfterLast(':').toIntOrNull() ?: 443
         val query = "https://x/?" + body.substringAfter('?', "")
         val extra = mutableListOf<String>()

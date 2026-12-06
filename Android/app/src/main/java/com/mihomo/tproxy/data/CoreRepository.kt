@@ -164,6 +164,9 @@ class CoreRepository(
     @Volatile
     private var lastAppUpdateCheck: Pair<Long, String>? = null
 
+    @Volatile
+    private var lastHandledInterface = ""
+
     private var trafficJob: Job? = null
     private var logJob: Job? = null
     private var logFlushJob: Job? = null
@@ -240,9 +243,23 @@ class CoreRepository(
         if (!root) return
         // A previous run may have died mid-flight (crash, update, force-stop), leaving
         // policy rules behind while nothing is listening: clean up before starting.
-        if (!core.status()) core.cleanupStaleRouting()
+        if (!core.status()) {
+            core.cleanupStaleRouting()
+        } else if (api.version() == null) {
+            // Core may have been started by the Magisk/KSU module with its own secret.
+            val diskSecret = core.readRunningSecret()
+            if (diskSecret.isNotBlank() && diskSecret != api.secret) {
+                api.secret = diskSecret
+                if (api.version() != null) {
+                    settingsRepo.setSecret(diskSecret)
+                } else {
+                    api.secret = settingsRepo.secret
+                }
+            }
+        }
         if (!ensureInstalled()) return
         core.syncNotifyFlag(settingsRepo.settings.value.notifyNetworkSwitch)
+        lastHandledInterface = NetworkRecovery.currentUplinkInterface(app)
         refreshStatus()
         if (isForeground) {
             startStreams()
@@ -354,7 +371,16 @@ class CoreRepository(
         val transportLabel = snapshot.transportLabel
         val interfaceName = snapshot.interfaceName
         if (!_coreState.value.coreRunning && api.version() == null) return
-        val res = NetworkRecovery.recover(api, transportLabel, interfaceName)
+        // Same physical interface (e.g. Wi-Fi AP switch / DHCP renew / brief drop) still
+        // invalidates existing TCP/UDP sockets even though interface-name did not change.
+        val sameInterfaceChange = interfaceName.isNotBlank() && interfaceName == lastHandledInterface
+        val res = NetworkRecovery.recover(
+            api = api,
+            transportLabel = transportLabel,
+            interfaceName = interfaceName,
+            forceFlush = sameInterfaceChange
+        )
+        if (interfaceName.isNotBlank()) lastHandledInterface = interfaceName
         applyNetworkPolicy(snapshot)
         refreshProxies()
         refreshConnections()
@@ -553,8 +579,10 @@ class CoreRepository(
                 return false
             }
             settingsRepo.setPaused(false)
+            core.clearPauseFlag()
             // Bind the live uplink before anything dials; see ensureUplinkBound().
             bindPhysicalUplink()
+            lastHandledInterface = NetworkRecovery.currentUplinkInterface(app)
             val mode = desiredMode()
             api.setMode(mode)
             _coreState.update { it.copy(startedAt = System.currentTimeMillis(), paused = false, mode = mode) }
@@ -626,8 +654,10 @@ class CoreRepository(
                         settingsRepo.setPaused(!paused)
                         if (paused) core.clearPauseFlag()
                         else core.setPauseFlag(settingsRepo.settings.value.mode)
+                        emitMessage(if (paused) "代理已恢复" else "代理已暂停（内核仍在运行）")
+                    } else {
+                        emitMessage("切换状态失败，请检查内核连接")
                     }
-                    emitMessage(if (paused) "代理已恢复" else "代理已暂停（内核仍在运行）")
                 }
                 refreshStatus(light = true)
             } finally {
@@ -669,10 +699,17 @@ class CoreRepository(
 
     fun restartCore() {
         scope.launch {
-            core.stop()
-            delay(300)
-            if (startEngine()) emitMessage("已重启") else emitMessage("重启失败")
-            refreshStatus()
+            expectingStop = true
+            _coreState.update { it.copy(busy = true) }
+            try {
+                core.stop()
+                delay(300)
+                if (startEngine()) emitMessage("已重启") else emitMessage("重启失败")
+                refreshStatus()
+            } finally {
+                expectingStop = false
+                _coreState.update { it.copy(busy = false) }
+            }
         }
     }
 
@@ -681,6 +718,7 @@ class CoreRepository(
             try {
                 manualModeOverride = true
                 settingsRepo.setPaused(false)
+                core.clearPauseFlag()
                 val next = settingsRepo.settings.value.copy(mode = mode)
                 settingsRepo.updateSettings(next)
                 if (api.version() != null || core.status()) api.setMode(mode)
@@ -737,6 +775,7 @@ class CoreRepository(
                 if (api.reloadConfig(CoreManager.CONFIG)) {
                     settingsRepo.updateSettings(s)
                     saved = true
+                    if (prevSettings.ipv6 != s.ipv6) core.syncIpv6Rules()
                     bindPhysicalUplink()
                     if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
                     emitMessage("配置已热重载")
@@ -765,17 +804,24 @@ class CoreRepository(
     }
 
     fun activateProfile(id: String) {
+        val prevActiveId = settingsRepo.activeId.value
         settingsRepo.setActiveId(id)
         _coreState.update { it.copy(busy = true) }
         scope.launch {
             try {
                 val name = settingsRepo.profile(id)?.name ?: ""
                 if (api.version() == null && !core.status()) {
-                    if (startEngine()) emitMessage("已切换到「$name」") else emitMessage("启动失败，请查看日志")
+                    if (startEngine()) {
+                        emitMessage("已切换到「$name」")
+                    } else {
+                        settingsRepo.setActiveId(prevActiveId)
+                        emitMessage("启动失败，请查看日志")
+                    }
                     return@launch
                 }
                 val yaml = profileRepo.composeActive(::resolveUids)
                 if (!writeValidated(yaml)) {
+                    settingsRepo.setActiveId(prevActiveId)
                     emitMessage("切换失败：新配置未通过校验，已保留原配置")
                     return@launch
                 }
@@ -786,11 +832,13 @@ class CoreRepository(
                     try { core.stop() } finally { expectingStop = false }
                     delay(400)
                     if (!startEngine()) {
+                        settingsRepo.setActiveId(prevActiveId)
                         emitMessage("切换失败：内核重启失败")
                         return@launch
                     }
                 }
                 settingsRepo.setPaused(false)
+                core.clearPauseFlag()
                 // Reload path clears interface-name; re-pin it before reporting success.
                 if (reloaded) bindPhysicalUplink()
                 val mode = desiredMode()
