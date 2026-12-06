@@ -151,7 +151,9 @@ object ConfigComposer {
         b.append("  enable: true\n")
         b.append("  listen: 127.0.0.1:1053\n")
         b.append("  ipv6: ").append(s.ipv6).append("\n")
-        b.append("  enhanced-mode: fake-ip\n")
+        // redir-host 而不是 fake-ip：fake-ip 返回的 198.18.x.x 会泄漏给热点设备，
+        // 它们的流量不进 TUN，假地址在公网不通，导致连上热点却没有网络。
+        b.append("  enhanced-mode: redir-host\n")
         b.append("  fake-ip-range: 198.18.0.1/16\n")
         b.append("  respect-rules: true\n")
         b.append("  fake-ip-filter:\n")
