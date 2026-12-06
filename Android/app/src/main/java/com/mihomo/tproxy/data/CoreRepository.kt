@@ -160,6 +160,8 @@ class CoreRepository(
     @Volatile
     private var lastIpProbeMs = 0L
 
+    private val ipCheckSeq = java.util.concurrent.atomic.AtomicLong(0L)
+
     /** timestamp -> latest version string ("" means up to date) of the last successful check. */
     @Volatile
     private var lastAppUpdateCheck: Pair<Long, String>? = null
@@ -204,11 +206,17 @@ class CoreRepository(
         if (isForeground == active) return
         isForeground = active
         if (active) {
-            if (_coreState.value.ready && _coreState.value.rootOk) {
+            if (_coreState.value.ready) {
                 scope.launch {
-                    refreshStatus(light = true)
-                    startPolling()
-                    if (_coreState.value.coreRunning) startStreams()
+                    if (_coreState.value.rootOk) {
+                        refreshStatus(light = true)
+                        startPolling()
+                        if (_coreState.value.coreRunning) startStreams()
+                    }
+                    val cur = _outboundIpState.value
+                    if (!cur.loading && (cur.ip.isBlank() || System.currentTimeMillis() - lastIpProbeMs > 60_000L)) {
+                        checkOutboundIp()
+                    }
                 }
             }
         } else {
@@ -240,7 +248,10 @@ class CoreRepository(
         profileRepo.refreshNodeCounts()
         val root = RootShell.hasRoot()
         _coreState.update { it.copy(rootOk = root, ready = true) }
-        if (!root) return
+        if (!root) {
+            checkOutboundIp()
+            return
+        }
         // A previous run may have died mid-flight (crash, update, force-stop), leaving
         // policy rules behind while nothing is listening: clean up before starting.
         if (!core.status()) {
@@ -261,6 +272,7 @@ class CoreRepository(
         core.syncNotifyFlag(settingsRepo.settings.value.notifyNetworkSwitch)
         lastHandledInterface = NetworkRecovery.currentUplinkInterface(app)
         refreshStatus()
+        checkOutboundIp()
         if (isForeground) {
             startStreams()
             startPolling()
@@ -370,7 +382,10 @@ class CoreRepository(
         manualModeOverride = false
         val transportLabel = snapshot.transportLabel
         val interfaceName = snapshot.interfaceName
-        if (!_coreState.value.coreRunning && api.version() == null) return
+        if (!_coreState.value.coreRunning && api.version() == null) {
+            checkOutboundIp()
+            return
+        }
         // Same physical interface (e.g. Wi-Fi AP switch / DHCP renew / brief drop) still
         // invalidates existing TCP/UDP sockets even though interface-name did not change.
         val sameInterfaceChange = interfaceName.isNotBlank() && interfaceName == lastHandledInterface
@@ -412,6 +427,7 @@ class CoreRepository(
         } else if (settingsRepo.settings.value.notifyNetworkSwitch) {
             HandoffNotifier.show(app, msg)
         }
+        checkOutboundIp()
     }
 
     fun setNotifyNetworkSwitch(enabled: Boolean) {
@@ -588,6 +604,7 @@ class CoreRepository(
             _coreState.update { it.copy(startedAt = System.currentTimeMillis(), paused = false, mode = mode) }
             if (isForeground) startStreams()
             refreshProxies()
+            checkOutboundIp()
             return true
         }
         return true
@@ -626,6 +643,7 @@ class CoreRepository(
             try {
                 val running = api.version() != null || core.status()
                 if (running && !settingsRepo.paused.value && api.setMode("direct")) {
+                    api.closeAllConnections()
                     settingsRepo.setPaused(true)
                     core.setPauseFlag(settingsRepo.settings.value.mode)
                 }
@@ -638,60 +656,68 @@ class CoreRepository(
 
     fun resumeProxy(onComplete: () -> Unit = {}) = startProxy(onComplete)
 
-    fun toggleProxy() {
+    private fun stopCoreInternal(message: String) {
+        expectingStop = true
+        try {
+            settingsRepo.setPaused(false)
+            core.clearPauseFlag()
+            persistTrafficNow()
+            core.stop()
+            _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
+            _proxiesState.value = ProxiesUiState()
+            _connectionsState.value = ConnectionsUiState()
+            _outboundIpState.value = OutboundIpState()
+            lastIpNodeKey = ""
+            lastIpProbeMs = 0L
+            _coreState.update {
+                it.copy(
+                    coreRunning = false,
+                    paused = false,
+                    startedAt = 0L,
+                    lastNetworkEvent = "",
+                    mode = settingsRepo.settings.value.mode
+                )
+            }
+            emitMessage(message)
+            checkOutboundIp(delayMs = 300L)
+        } finally {
+            expectingStop = false
+        }
+    }
+
+    /** Unified power switch: starts the core when stopped, or stops it cleanly when running. */
+    fun toggleProxy(onComplete: () -> Unit = {}) {
         scope.launch {
             _coreState.update { it.copy(busy = true) }
             try {
                 val running = api.version() != null || core.status()
                 if (!running) {
-                    settingsRepo.setPaused(false)
-                    if (startEngine()) emitMessage("代理已开启")
-                } else {
-                    val paused = _coreState.value.paused || settingsRepo.paused.value
-                    val target = if (paused) desiredMode() else "direct"
-                    val ok = api.setMode(target)
-                    if (ok) {
-                        settingsRepo.setPaused(!paused)
-                        if (paused) core.clearPauseFlag()
-                        else core.setPauseFlag(settingsRepo.settings.value.mode)
-                        emitMessage(if (paused) "代理已恢复" else "代理已暂停（内核仍在运行）")
-                    } else {
-                        emitMessage("切换状态失败，请检查内核连接")
+                    if (!RootShell.hasRoot()) {
+                        emitMessage("未获得 Root 权限，请先打开应用授权")
+                        return@launch
                     }
+                    if (!ensureInstalled()) return@launch
+                    settingsRepo.setPaused(false)
+                    core.clearPauseFlag()
+                    if (startEngine()) emitMessage("代理已开启")
+                    refreshStatus(light = true)
+                } else {
+                    stopCoreInternal("代理已关闭")
                 }
-                refreshStatus(light = true)
             } finally {
                 _coreState.update { it.copy(busy = false) }
+                onComplete()
             }
         }
     }
 
     fun stopCore(onComplete: () -> Unit = {}) {
         scope.launch {
-            expectingStop = true
+            _coreState.update { it.copy(busy = true) }
             try {
-                settingsRepo.setPaused(false)
-                core.clearPauseFlag()
-                persistTrafficNow()
-                core.stop()
-                _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
-                _proxiesState.value = ProxiesUiState()
-                _connectionsState.value = ConnectionsUiState()
-                _outboundIpState.value = OutboundIpState()
-                lastIpNodeKey = ""
-                lastIpProbeMs = 0L
-                _coreState.update {
-                    it.copy(
-                        coreRunning = false,
-                        paused = false,
-                        startedAt = 0L,
-                        lastNetworkEvent = "",
-                        mode = settingsRepo.settings.value.mode
-                    )
-                }
-                emitMessage("内核已停止")
+                stopCoreInternal("内核已停止")
             } finally {
-                expectingStop = false
+                _coreState.update { it.copy(busy = false) }
                 onComplete()
             }
         }
@@ -730,6 +756,7 @@ class CoreRepository(
                         else -> "规则模式"
                     }
                 )
+                checkOutboundIp(delayMs = 200L)
             } finally {
                 onComplete()
             }
@@ -1204,20 +1231,52 @@ class CoreRepository(
         }
     }
 
-    fun checkOutboundIp() {
-        if (!_coreState.value.coreRunning) {
-            _outboundIpState.value = OutboundIpState(error = "代理未运行")
-            return
-        }
+    fun checkOutboundIp(delayMs: Long = 0L) {
+        val seq = ipCheckSeq.incrementAndGet()
         scope.launch {
-            _outboundIpState.update { it.copy(loading = true, error = "") }
-            val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 7890))
-            val result = fetchOutboundIpVia(proxy)
-            _outboundIpState.value = result
+            if (delayMs > 0L) delay(delayMs)
+            if (seq != ipCheckSeq.get()) return@launch
+            val st = _coreState.value
+            val useProxy = st.connected && st.mode != "direct"
+            _outboundIpState.update { it.copy(loading = true, error = "", viaProxy = useProxy) }
+            val result = if (useProxy) {
+                val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 7890))
+                fetchOutboundIpVia(proxy, viaProxy = true)
+            } else {
+                fetchOutboundIpVia(Proxy.NO_PROXY, viaProxy = false)
+            }
+            if (seq == ipCheckSeq.get()) {
+                lastIpProbeMs = System.currentTimeMillis()
+                _outboundIpState.value = result
+            }
         }
     }
 
-    private fun fetchOutboundIpVia(proxy: Proxy): OutboundIpState {
+    private fun fetchOutboundIpVia(proxy: Proxy, viaProxy: Boolean): OutboundIpState {
+        // Direct mode (often mainland China): query domestic-friendly endpoint first so IP shows instantly.
+        if (!viaProxy) {
+            fetchJson("https://myip.ipip.net/json", proxy)?.let { j ->
+                val data = j.optJSONObject("data")
+                val ip = data?.optString("ip").orEmpty()
+                if (ip.isNotBlank()) {
+                    val loc = data?.optJSONArray("location")
+                    val country = loc?.optString(0).orEmpty()
+                    val region = loc?.optString(1).orEmpty()
+                    val city = loc?.optString(2).orEmpty().ifBlank { region }
+                    val isp = loc?.optString(4).orEmpty()
+                    val cc = if (country.contains("中国") || country.equals("China", true)) "CN" else ""
+                    return OutboundIpState(
+                        ip = ip,
+                        countryCode = cc,
+                        country = country,
+                        city = city,
+                        isp = isp,
+                        asn = "",
+                        viaProxy = false
+                    )
+                }
+            }
+        }
         // Provider 1: ip.sb (fast, clean JSON with ASN & ISP)
         fetchJson("https://api.ip.sb/geoip", proxy)?.let { j ->
             val ip = j.optString("ip")
@@ -1228,7 +1287,8 @@ class CoreRepository(
                     country = j.optString("country"),
                     city = j.optString("city"),
                     isp = j.optString("isp").ifBlank { j.optString("organization") },
-                    asn = j.optInt("asn", 0).let { if (it > 0) "AS$it" else "" }
+                    asn = j.optInt("asn", 0).let { if (it > 0) "AS$it" else "" },
+                    viaProxy = viaProxy
                 )
             }
         }
@@ -1243,7 +1303,8 @@ class CoreRepository(
                     country = j.optString("country"),
                     city = j.optString("city"),
                     isp = conn?.optString("isp").orEmpty().ifBlank { conn?.optString("org").orEmpty() },
-                    asn = conn?.optInt("asn", 0)?.let { if (it > 0) "AS$it" else "" }.orEmpty()
+                    asn = conn?.optInt("asn", 0)?.let { if (it > 0) "AS$it" else "" }.orEmpty(),
+                    viaProxy = viaProxy
                 )
             }
         }
@@ -1260,11 +1321,15 @@ class CoreRepository(
                     country = j.optString("country"),
                     city = j.optString("city"),
                     isp = isp,
-                    asn = asn
+                    asn = asn,
+                    viaProxy = viaProxy
                 )
             }
         }
-        return OutboundIpState(error = "出口 IP 探测失败，请检查当前节点连通性")
+        return OutboundIpState(
+            viaProxy = viaProxy,
+            error = if (viaProxy) "出口 IP 探测失败，请检查当前节点" else "当前网络 IP 探测失败"
+        )
     }
 
     private fun fetchJson(url: String, proxy: Proxy): JSONObject? = runCatching {

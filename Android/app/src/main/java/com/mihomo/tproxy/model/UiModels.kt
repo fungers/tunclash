@@ -164,6 +164,7 @@ data class OutboundIpState(
     val city: String = "",
     val isp: String = "",
     val asn: String = "",
+    val viaProxy: Boolean = false,
     val error: String = ""
 )
 

@@ -70,8 +70,8 @@ fun TestScreen(vm: TestViewModel, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val view = LocalView.current
 
-    LaunchedEffect(state.coreRunning) {
-        if (state.coreRunning && ipState.ip.isBlank() && !ipState.loading) {
+    LaunchedEffect(state.coreRunning, state.mode) {
+        if (ipState.ip.isBlank() && !ipState.loading) {
             vm.checkOutboundIp()
         }
     }
@@ -187,7 +187,7 @@ fun TestScreen(vm: TestViewModel, onBack: () -> Unit) {
 }
 
 @Composable
-private fun OutboundIpCard(
+internal fun OutboundIpCard(
     ipState: OutboundIpState,
     coreRunning: Boolean,
     masked: Boolean,
@@ -198,6 +198,7 @@ private fun OutboundIpCard(
     val cs = MaterialTheme.colorScheme
     val locText = listOf(ipState.country, ipState.city).filter { it.isNotBlank() }.joinToString(" · ")
     val ispText = listOf(ipState.asn, ipState.isp).filter { it.isNotBlank() }.joinToString(" ")
+    val usingProxy = ipState.viaProxy && coreRunning
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -213,8 +214,8 @@ private fun OutboundIpCard(
             if (ipState.loading && ipState.countryCode.isBlank()) {
                 Box(
                     modifier = Modifier
-                        .size(40.dp)
-                        .clip(RoundedCornerShape(14.dp))
+                        .size(42.dp)
+                        .clip(RoundedCornerShape(15.dp))
                         .background(cs.surfaceContainerHigh),
                     contentAlignment = Alignment.Center
                 ) {
@@ -223,8 +224,8 @@ private fun OutboundIpCard(
             } else {
                 RegionFlagAvatar(
                     code = ipState.countryCode.ifBlank { "NET" },
-                    selected = ipState.countryCode.isNotBlank(),
-                    size = 40.dp
+                    selected = usingProxy && ipState.countryCode.isNotBlank(),
+                    size = 42.dp
                 )
             }
             Spacer(Modifier.width(12.dp))
@@ -239,22 +240,30 @@ private fun OutboundIpCard(
                         }
                     )
             ) {
-                Text(
-                    text = "当前出口 IP",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.onSurfaceVariant
-                )
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = "当前 IP",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = cs.onSurfaceVariant
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    TonalBadge(
+                        if (usingProxy) "代理出口" else "直连网络",
+                        if (usingProxy) cs.primaryContainer else cs.surfaceContainerHighest,
+                        if (usingProxy) cs.onPrimaryContainer else cs.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = when {
-                        !coreRunning -> "代理未运行"
-                        ipState.loading && ipState.ip.isBlank() -> "正在探测出口 IP…"
+                        ipState.loading && ipState.ip.isBlank() -> "正在获取当前 IP…"
                         ipState.error.isNotBlank() -> ipState.error
-                        ipState.ip.isBlank() -> "点击右侧按钮探测"
+                        ipState.ip.isBlank() -> "点击右侧刷新获取 IP"
                         masked -> maskIpAddress(ipState.ip)
                         else -> ipState.ip
                     },
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.SemiBold,
+                    style = MaterialTheme.typography.titleMedium.copy(
+                        fontWeight = FontWeight.Bold,
                         fontFeatureSettings = "tnum"
                     ),
                     color = cs.onSurface,
@@ -283,15 +292,19 @@ private fun OutboundIpCard(
             }
             IconButton(
                 onClick = onRefresh,
-                enabled = coreRunning && !ipState.loading,
+                enabled = !ipState.loading,
                 modifier = Modifier.size(34.dp)
             ) {
-                Icon(
-                    Icons.Rounded.Refresh,
-                    contentDescription = "刷新出口 IP",
-                    tint = cs.onSurfaceVariant,
-                    modifier = Modifier.size(18.dp)
-                )
+                if (ipState.loading && ipState.ip.isNotBlank()) {
+                    ExpressiveLoadingIndicator(modifier = Modifier.size(16.dp), color = cs.primary)
+                } else {
+                    Icon(
+                        Icons.Rounded.Refresh,
+                        contentDescription = "刷新 IP",
+                        tint = cs.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

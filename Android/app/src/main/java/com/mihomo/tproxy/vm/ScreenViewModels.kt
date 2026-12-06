@@ -58,6 +58,8 @@ class HomeViewModel(
     fun retryRoot() = coreRepo.retryRoot()
     fun resetTrafficTotals() = coreRepo.resetTrafficTotals()
     fun dismissNetworkEvent() = coreRepo.dismissNetworkEvent()
+    fun checkOutboundIp() = coreRepo.checkOutboundIp()
+    fun emitMessage(msg: String) = coreRepo.emitMessage(msg)
 }
 
 class NodesViewModel(private val coreRepo: CoreRepository) : ViewModel() {

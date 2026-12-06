@@ -1,5 +1,9 @@
 package com.mihomo.tproxy.ui
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
@@ -30,7 +34,6 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Hub
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Speed
@@ -57,6 +60,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -83,8 +88,17 @@ fun HomeScreen(
     val settings by vm.settings.collectAsStateWithLifecycle()
     var showMore by remember { mutableStateOf(false) }
     var confirmResetTraffic by remember { mutableStateOf(false) }
+    var maskIp by remember { mutableStateOf(false) }
 
     val cs = MaterialTheme.colorScheme
+    val ctx = LocalContext.current
+    val view = LocalView.current
+
+    LaunchedEffect(Unit) {
+        if (outboundIp.ip.isBlank() && !outboundIp.loading) {
+            vm.checkOutboundIp()
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Column(
@@ -198,6 +212,26 @@ fun HomeScreen(
                     )
                 }
             }
+
+            Spacer(Modifier.height(10.dp))
+
+            // Live Public IP Card (works both when connected via proxy and when disconnected/direct)
+            OutboundIpCard(
+                ipState = outboundIp,
+                coreRunning = state.coreRunning,
+                masked = maskIp,
+                onToggleMask = { maskIp = !maskIp },
+                onRefresh = {
+                    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    vm.checkOutboundIp()
+                },
+                onCopyIp = { ip ->
+                    val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    cm?.setPrimaryClip(ClipData.newPlainText("Current IP", ip))
+                    view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                    vm.emitMessage("已复制当前 IP：$ip")
+                }
+            )
 
             Spacer(Modifier.height(10.dp))
 
@@ -403,17 +437,8 @@ fun HomeScreen(
                             title = "内核日志",
                             subtitle = "查看实时连接与规则匹配流",
                             leadingIcon = Icons.Rounded.Terminal,
-                            position = ExpressiveItemPosition.MIDDLE,
-                            onClick = onOpenLogs
-                        )
-                        ExpressiveListItem(
-                            title = "停止内核",
-                            subtitle = "彻底停止 mihomo 进程并清理路由",
-                            leadingIcon = Icons.Rounded.PowerSettingsNew,
                             position = ExpressiveItemPosition.LAST,
-                            enabled = state.coreRunning,
-                            danger = true,
-                            onClick = { vm.stopCore() }
+                            onClick = onOpenLogs
                         )
                     }
                 }

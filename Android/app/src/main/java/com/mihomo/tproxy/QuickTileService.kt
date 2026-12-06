@@ -6,12 +6,12 @@ import android.service.quicksettings.TileService
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
 /**
- * Quick Settings tile: one tap to start, pause, or resume transparent proxying without opening the app.
+ * Quick Settings tile: one tap to start or completely stop the transparent proxy core.
  * Uses the zero-su loopback HTTP probe first so pulling down Quick Settings responds immediately.
  */
 class QuickTileService : TileService() {
@@ -23,12 +23,15 @@ class QuickTileService : TileService() {
     }
 
     override fun onClick() {
-        scope.launch {
-            val container = applicationContext.appContainer
-            container.coreRepo.toggleProxy()
-            delay(700)
+        val container = applicationContext.appContainer
+        container.coreRepo.toggleProxy {
             refreshTile()
         }
+    }
+
+    override fun onDestroy() {
+        scope.cancel()
+        super.onDestroy()
     }
 
     private fun refreshTile() {
@@ -44,7 +47,7 @@ class QuickTileService : TileService() {
                     tile.label = "TunClash"
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         tile.subtitle = when {
-                            !running -> "未运行"
+                            !running -> "已关闭"
                             paused -> "已暂停"
                             else -> "已连接"
                         }
