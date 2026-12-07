@@ -227,6 +227,7 @@ class SettingsRepository(
                 wifiBlacklist = j.optString("wifiBlacklist", ""),
                 wifiWhitelist = j.optString("wifiWhitelist", ""),
                 proxyOnNonWifi = j.optBoolean("proxyOnNonWifi", true),
+                nonWifiMode = j.optString("nonWifiMode", ""),
                 customRulesTop = j.optString("customRulesTop", ""),
                 customRulesBottom = j.optString("customRulesBottom", ""),
                 secret = secret
@@ -268,6 +269,7 @@ class SettingsRepository(
             j.put("wifiBlacklist", v.wifiBlacklist)
             j.put("wifiWhitelist", v.wifiWhitelist)
             j.put("proxyOnNonWifi", v.proxyOnNonWifi)
+            j.put("nonWifiMode", v.nonWifiMode)
             j.put("customRulesTop", v.customRulesTop)
             j.put("customRulesBottom", v.customRulesBottom)
             return j.toString()

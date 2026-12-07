@@ -351,8 +351,22 @@ notify_handoff() {
 
 rebind_uplink() {
   target_if="$1"
+  live_cfg="$2"
   [ -n "$target_if" ] || return 1
-  raw_http_ok PATCH /configs "{\"interface-name\":\"$target_if\"}" || return 1
+  live_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
+  # Reset persistent QUIC/UDP outbound pools (Hysteria2/TUIC/AnyTLS/WireGuard) via a
+  # light force=false reload (~40ms, keeps TUN & routes intact) so they don't stall 30s.
+  if [ "$live_mode" != "direct" ] && grep -qiE 'type:[[:space:]]*(hysteria2?|tuic|anytls|wireguard)' "$CFG" 2>/dev/null; then
+    raw_http PUT "/configs?force=false" "{\"path\":\"$CFG\"}" >/dev/null
+  fi
+  case "$live_mode" in
+    rule|global|direct)
+      raw_http_ok PATCH /configs "{\"interface-name\":\"$target_if\",\"mode\":\"$live_mode\"}" || return 1
+      ;;
+    *)
+      raw_http_ok PATCH /configs "{\"interface-name\":\"$target_if\"}" || return 1
+      ;;
+  esac
   raw_http DELETE /connections "" >/dev/null
   raw_http POST /cache/dns/flush "" >/dev/null
   return 0
@@ -406,7 +420,7 @@ netwatch_loop() {
       [ "$cur_if" = "$prev_if" ] && same_if=1
       live_cfg="$(raw_http GET /configs "")"
       if [ "$same_if" = "1" ] || ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
-        if rebind_uplink "$cur_if"; then
+        if rebind_uplink "$cur_if" "$live_cfg"; then
           prev_if="$cur_if"
           prev_ip="$cur_ip"
           echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
@@ -423,7 +437,7 @@ netwatch_loop() {
       # before network was ready, or a config reload cleared interface-name), pin it.
       live_cfg="$(raw_http GET /configs "")"
       if [ -n "$live_cfg" ] && ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
-        if rebind_uplink "$cur_if"; then
+        if rebind_uplink "$cur_if" "$live_cfg"; then
           prev_if="$cur_if"
           prev_ip="$cur_ip"
           echo "level=info msg=\"[netwatch] self-healed outbound interface => $cur_if ($cur_ip)\"" >> "$LOGF"
@@ -441,7 +455,7 @@ netwatch_loop() {
   echo "level=warning msg=\"[netwatch] core exited unexpectedly; restored direct networking\"" >> "$LOGF"
   if pm path com.mihomo.tproxy >/dev/null 2>&1; then
     am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 \
-      --es message "内核已退出 · 已恢复直连，请重新开启代理" >/dev/null 2>&1
+      --es message "内核已退出 · 已恢复直连，请重新开启代理" --ez critical true >/dev/null 2>&1
   elif command -v cmd >/dev/null 2>&1; then
     cmd notification post -t "TunClash" tunclash_net "内核已退出 · 已恢复直连" >/dev/null 2>&1
   fi
@@ -458,13 +472,19 @@ start_netwatch() {
 # in core.log, plus mihomo0 & lookup 2022 present) before sending PATCH /configs:
 # patching while sing-tun is mid-init causes mihomo to tear down mihomo0 permanently.
 wait_tun_ready() {
+  quiet_log=0
+  grep -qiE '^log-level:[[:space:]]*(warning|error|silent)' "$CFG" 2>/dev/null && quiet_log=1
   w=0
   while [ $w -lt 100 ]; do
-    if grep -q "Tun adapter listening" "$LOGF" 2>/dev/null &&
-       ip link show "$TUN" >/dev/null 2>&1 &&
+    if ip link show "$TUN" >/dev/null 2>&1 &&
        ip -4 rule show 2>/dev/null | grep -q 'lookup 2022'; then
-      sleep 0.3
-      return 0
+      if grep -q "Tun adapter listening" "$LOGF" 2>/dev/null; then
+        sleep 0.3
+        return 0
+      elif [ "$quiet_log" = "1" ] && [ $w -ge 8 ]; then
+        sleep 0.3
+        return 0
+      fi
     fi
     if ! is_running; then return 1; fi
     sleep 0.1
@@ -526,7 +546,8 @@ start() {
   i=0
   api_ready=0
   while [ $i -lt 120 ]; do
-    if grep -q "RESTful API listening" "$LOGF" 2>/dev/null; then
+    if grep -q "RESTful API listening" "$LOGF" 2>/dev/null ||
+       { [ $((i % 4)) -eq 3 ] && raw_http GET /version "" | grep -q '"version"'; }; then
       api_ready=1
       break
     fi

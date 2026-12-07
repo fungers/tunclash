@@ -261,6 +261,16 @@ USECSV=$(echo $USED | tr ' ' ',')
   fi
 } > "$TMP"
 
+# Validate generated config with mihomo before replacing the live file so a
+# broken subscription can never leave the module unable to start.
+if [ -x "$DIR/bin/mihomo" ]; then
+  if ! "$DIR/bin/mihomo" -t -d "$DATA" -f "$TMP" >/dev/null 2>&1; then
+    rm -f "$TMP"
+    echo "error: config validation failed; kept existing $CFG" >&2
+    exit 1
+  fi
+fi
+
 mv -f "$TMP" "$CFG"
 chmod 644 "$CFG"
 echo "config written: $CFG (providers:$USED merged:$MERGED nodes)"

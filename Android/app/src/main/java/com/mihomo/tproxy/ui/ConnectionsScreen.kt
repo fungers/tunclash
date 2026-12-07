@@ -25,7 +25,10 @@ import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.repeatOnLifecycle
 import com.mihomo.tproxy.model.ActiveConnection
 import com.mihomo.tproxy.vm.ConnectionsViewModel
 import kotlinx.coroutines.delay
@@ -46,13 +49,16 @@ fun ConnectionsScreen(
     var confirmCloseAll by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     val view = LocalView.current
+    val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(paused, core.coreRunning) {
+    LaunchedEffect(paused, core.coreRunning, lifecycleOwner) {
         if (!core.coreRunning) return@LaunchedEffect
-        vm.refresh()
-        while (!paused && core.coreRunning) {
-            delay(1500L)
+        lifecycleOwner.lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             vm.refresh()
+            while (!paused && core.coreRunning) {
+                delay(1500L)
+                vm.refresh()
+            }
         }
     }
 
