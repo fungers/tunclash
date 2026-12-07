@@ -24,8 +24,11 @@ import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
@@ -69,8 +72,11 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -79,9 +85,13 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.roundToInt
 import androidx.lifecycle.compose.LifecycleStartEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -94,6 +104,7 @@ import com.mihomo.tproxy.ui.AddProfileDialog
 import com.mihomo.tproxy.ui.AppsScreen
 import com.mihomo.tproxy.ui.ConnectionsScreen
 import com.mihomo.tproxy.ui.DiagnosticsScreen
+import com.mihomo.tproxy.ui.DisclaimerScreen
 import com.mihomo.tproxy.ui.ExpressiveLoadingIndicator
 import com.mihomo.tproxy.ui.HomeScreen
 import com.mihomo.tproxy.ui.LogsScreen
@@ -125,6 +136,7 @@ object Routes {
     const val CONNECTIONS = "connections"
     const val DIAGNOSTICS = "diagnostics"
     const val RULES = "rules"
+    const val DISCLAIMER = "disclaimer"
 
     val topLevel = listOf(HOME, NODES, SUBS, SETTINGS)
 }
@@ -275,7 +287,7 @@ fun AppRoot(
             color = MaterialTheme.colorScheme.surface
         ) {
             Box(Modifier.fillMaxSize()) {
-                Column(
+                Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .windowInsetsPadding(WindowInsets.statusBars)
@@ -283,7 +295,7 @@ fun AppRoot(
                     val tabEnterSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.88f, stiffness = 460f)
                     val subEnterSpring = spring<androidx.compose.ui.unit.IntOffset>(dampingRatio = 0.86f, stiffness = 420f)
 
-                    Box(Modifier.weight(1f)) {
+                    Box(Modifier.fillMaxSize()) {
                         NavHost(
                             navController = navController,
                             startDestination = Routes.HOME,
@@ -356,7 +368,8 @@ fun AppRoot(
                                     onOpenLogs = { navController.navigate(Routes.LOGS) },
                                     onOpenConnections = { navController.navigate(Routes.CONNECTIONS) },
                                     onOpenDiagnostics = { navController.navigate(Routes.DIAGNOSTICS) },
-                                    onOpenRules = { navController.navigate(Routes.RULES) }
+                                    onOpenRules = { navController.navigate(Routes.RULES) },
+                                    onOpenDisclaimer = { navController.navigate(Routes.DISCLAIMER) }
                                 )
                             }
                             composable(
@@ -413,11 +426,21 @@ fun AppRoot(
                             ) {
                                 TestScreen(vm = testVm, onBack = { navController.popBackStack() })
                             }
+                            composable(
+                                route = Routes.DISCLAIMER,
+                                enterTransition = { slideInHorizontally(subEnterSpring) { (it * 0.24f).toInt() } + fadeIn(tween(220, easing = FastOutSlowInEasing)) },
+                                exitTransition = { slideOutHorizontally(subEnterSpring) { -(it * 0.08f).toInt() } + fadeOut(tween(160)) },
+                                popEnterTransition = { slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } + fadeIn(tween(220)) },
+                                popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
+                            ) {
+                                DisclaimerScreen(onBack = { navController.popBackStack() })
+                            }
                         }
                     }
 
                     AnimatedVisibility(
                         visible = showBottomBar,
+                        modifier = Modifier.align(Alignment.BottomCenter),
                         enter = slideInVertically(subEnterSpring) { it } + fadeIn(tween(200)),
                         exit = slideOutVertically(subEnterSpring) { it } + fadeOut(tween(150))
                     ) {
@@ -465,12 +488,15 @@ private data class NavTabSpec(
 )
 
 /**
- * Floating Material 3 Expressive Navigation Pill:
- * Detached tonal capsule (`surfaceContainerHigh`) with spring-gliding `secondaryContainer` pill indicator.
+ * FlClash-style Floating Sliding Navigation Dock:
+ * Detached translucent pill floating over content with a draggable lens indicator
+ * (supports both tapping and holding + sliding horizontally across tabs with haptic ticks).
  */
 @Composable
 fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
     val cs = MaterialTheme.colorScheme
+    val view = LocalView.current
+    val density = LocalDensity.current
     val tabs = remember {
         listOf(
             NavTabSpec("首页", Icons.Rounded.Home, Icons.Outlined.Home),
@@ -480,98 +506,175 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
         )
     }
 
+    val currentTab by rememberUpdatedState(tab)
+    val currentOnSelect by rememberUpdatedState(onSelect)
+
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .windowInsetsPadding(WindowInsets.navigationBars)
-            .padding(horizontal = 20.dp, vertical = 10.dp)
+            .padding(horizontal = 22.dp, vertical = 12.dp)
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp),
+                .height(62.dp),
             shape = CircleShape,
-            color = cs.surfaceContainerHigh,
-            tonalElevation = 3.dp,
-            shadowElevation = 6.dp
+            color = cs.surfaceContainerLow.copy(alpha = 0.94f),
+            border = BorderStroke(1.dp, cs.outlineVariant.copy(alpha = 0.65f)),
+            tonalElevation = 4.dp,
+            shadowElevation = 10.dp
         ) {
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(horizontal = 6.dp)
             ) {
-                val slot = maxWidth / tabs.size
-                val pillX by animateDpAsState(
-                    targetValue = slot * tab,
-                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f),
-                    label = "navPillX"
+                val slotDp = maxWidth / tabs.size
+                val slotPx = with(density) { slotDp.toPx() }
+                val maxOffsetPx = (slotPx * (tabs.size - 1)).coerceAtLeast(0f)
+
+                var isDragging by remember { mutableStateOf(false) }
+                var dragOffsetPx by remember { mutableFloatStateOf(0f) }
+                var dragPreviewTab by remember { mutableIntStateOf(tab) }
+
+                val animatedOffsetPx by animateFloatAsState(
+                    targetValue = if (isDragging) dragOffsetPx else slotPx * tab,
+                    animationSpec = if (isDragging) {
+                        spring(dampingRatio = 0.95f, stiffness = 1800f)
+                    } else {
+                        spring(dampingRatio = 0.78f, stiffness = 460f)
+                    },
+                    label = "dockLensX"
                 )
+                val lensScale by animateFloatAsState(
+                    targetValue = if (isDragging) 1.05f else 1f,
+                    animationSpec = spring(dampingRatio = 0.72f, stiffness = 520f),
+                    label = "dockLensScale"
+                )
+
+                val visualTab = if (isDragging) dragPreviewTab else tab
+
                 Box(
                     modifier = Modifier
-                        .align(Alignment.CenterStart)
-                        .offset(x = pillX)
-                        .width(slot)
-                        .height(50.dp)
-                        .padding(horizontal = 4.dp)
-                        .clip(CircleShape)
-                        .background(cs.secondaryContainer)
-                )
-                val view = LocalView.current
-                Row(Modifier.fillMaxSize()) {
-                    tabs.forEachIndexed { idx, spec ->
-                        val selected = idx == tab
-                        val tint by animateColorAsState(
-                            targetValue = if (selected) cs.onSecondaryContainer else cs.onSurfaceVariant,
-                            animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing),
-                            label = "navTint$idx"
-                        )
-                        val iconScale by animateFloatAsState(
-                            targetValue = if (selected) 1.10f else 1f,
-                            animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
-                            label = "navScale$idx"
-                        )
-                        val iconLift by animateDpAsState(
-                            targetValue = if (selected) (-1).dp else 0.dp,
-                            animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
-                            label = "navLift$idx"
-                        )
-                        val interaction = remember { MutableInteractionSource() }
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .fillMaxHeight()
-                                .expressivePressScale(interaction, pressedScale = 0.92f)
-                                .clip(CircleShape)
-                                .clickable(
-                                    interactionSource = interaction,
-                                    indication = ripple(bounded = true, color = cs.onSecondaryContainer)
-                                ) {
-                                    if (!selected) {
-                                        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                                        onSelect(idx)
+                        .fillMaxSize()
+                        .pointerInput(tabs.size, slotPx) {
+                            detectHorizontalDragGestures(
+                                onDragStart = { startOffset ->
+                                    isDragging = true
+                                    val initialIdx = if (slotPx > 0f) {
+                                        (startOffset.x / slotPx).toInt().coerceIn(0, tabs.lastIndex)
+                                    } else {
+                                        currentTab
+                                    }
+                                    dragOffsetPx = (startOffset.x - slotPx / 2f).coerceIn(0f, maxOffsetPx)
+                                    dragPreviewTab = initialIdx
+                                    view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    dragOffsetPx = (dragOffsetPx + dragAmount).coerceIn(0f, maxOffsetPx)
+                                    val nextIdx = if (slotPx > 0f) {
+                                        (dragOffsetPx / slotPx).roundToInt().coerceIn(0, tabs.lastIndex)
+                                    } else {
+                                        currentTab
+                                    }
+                                    if (nextIdx != dragPreviewTab) {
+                                        dragPreviewTab = nextIdx
+                                        view.performHapticFeedback(HapticFeedbackConstants.CLOCK_TICK)
                                     }
                                 },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center
-                        ) {
-                            Icon(
-                                imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
-                                contentDescription = spec.label,
-                                tint = tint,
-                                modifier = Modifier
-                                    .offset(y = iconLift)
-                                    .size(22.dp)
-                                    .graphicsLayer {
-                                        scaleX = iconScale
-                                        scaleY = iconScale
+                                onDragEnd = {
+                                    val target = dragPreviewTab.coerceIn(0, tabs.lastIndex)
+                                    isDragging = false
+                                    if (target != currentTab) {
+                                        view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                        currentOnSelect(target)
                                     }
+                                },
+                                onDragCancel = {
+                                    isDragging = false
+                                }
                             )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = spec.label,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = tint
+                        }
+                ) {
+                    // Draggable glass-like lens pill indicator
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterStart)
+                            .offset { IntOffset(animatedOffsetPx.roundToInt(), 0) }
+                            .width(slotDp)
+                            .height(48.dp)
+                            .padding(horizontal = 3.dp)
+                            .graphicsLayer {
+                                scaleX = lensScale
+                                scaleY = lensScale
+                            }
+                            .clip(CircleShape)
+                            .background(cs.primaryContainer.copy(alpha = if (isDragging) 0.96f else 0.88f))
+                            .border(
+                                width = if (isDragging) 1.dp else 0.5.dp,
+                                color = cs.primary.copy(alpha = if (isDragging) 0.40f else 0.16f),
+                                shape = CircleShape
                             )
+                    )
+
+                    Row(Modifier.fillMaxSize()) {
+                        tabs.forEachIndexed { idx, spec ->
+                            val selected = idx == visualTab
+                            val tint by animateColorAsState(
+                                targetValue = if (selected) cs.primary else cs.onSurfaceVariant,
+                                animationSpec = tween(durationMillis = 200, easing = FastOutSlowInEasing),
+                                label = "navTint$idx"
+                            )
+                            val iconScale by animateFloatAsState(
+                                targetValue = if (selected) 1.10f else 1f,
+                                animationSpec = spring(dampingRatio = 0.65f, stiffness = 480f),
+                                label = "navScale$idx"
+                            )
+                            val iconLift by animateDpAsState(
+                                targetValue = if (selected) (-1).dp else 0.dp,
+                                animationSpec = spring(dampingRatio = 0.72f, stiffness = 480f),
+                                label = "navLift$idx"
+                            )
+                            val interaction = remember { MutableInteractionSource() }
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .expressivePressScale(interaction, pressedScale = 0.92f)
+                                    .clip(CircleShape)
+                                    .clickable(
+                                        interactionSource = interaction,
+                                        indication = ripple(bounded = true, color = cs.primary)
+                                    ) {
+                                        if (idx != currentTab) {
+                                            view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                            currentOnSelect(idx)
+                                        }
+                                    },
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.Center
+                            ) {
+                                Icon(
+                                    imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
+                                    contentDescription = spec.label,
+                                    tint = tint,
+                                    modifier = Modifier
+                                        .offset(y = iconLift)
+                                        .size(21.dp)
+                                        .graphicsLayer {
+                                            scaleX = iconScale
+                                            scaleY = iconScale
+                                        }
+                                )
+                                Spacer(Modifier.height(2.dp))
+                                Text(
+                                    text = spec.label,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = tint
+                                )
+                            }
                         }
                     }
                 }

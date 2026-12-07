@@ -59,7 +59,7 @@ object HandoffNotifier {
 
         val builder = Notification.Builder(ctx, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tile)
-            .setContentTitle("TunClash")
+            .setContentTitle("FhClash")
             .setContentText(message)
             .setContentIntent(pi)
             .setAutoCancel(true)

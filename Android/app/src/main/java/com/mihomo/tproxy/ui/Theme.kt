@@ -1,6 +1,5 @@
 package com.mihomo.tproxy.ui
 
-import android.os.Build
 import androidx.compose.animation.core.FiniteAnimationSpec
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -8,15 +7,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.Typography
 import androidx.compose.material3.darkColorScheme
-import androidx.compose.material3.dynamicDarkColorScheme
-import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -42,99 +38,99 @@ data class StatusColors(
 )
 
 private val DarkStatusColors = StatusColors(
-    ok = Color(0xFF6DD58C),
-    okContainer = Color(0xFF143822),
-    onOkContainer = Color(0xFFA6F2BD),
-    warn = Color(0xFFE8B95B),
-    warnContainer = Color(0xFF3E2D0B),
-    onWarnContainer = Color(0xFFFFDF9E),
-    danger = Color(0xFFFF8A80),
-    dangerContainer = Color(0xFF4A1818),
-    onDangerContainer = Color(0xFFFFDAD6),
-    upload = Color(0xFFE5C48D),
-    download = Color(0xFF7FD9C4)
+    ok = Color(0xFF34D399),
+    okContainer = Color(0xFF0E3326),
+    onOkContainer = Color(0xFF86EFAC),
+    warn = Color(0xFFFBBF24),
+    warnContainer = Color(0xFF3D2C0A),
+    onWarnContainer = Color(0xFFFDE68A),
+    danger = Color(0xFFF87171),
+    dangerContainer = Color(0xFF451A1A),
+    onDangerContainer = Color(0xFFFECACA),
+    upload = Color(0xFF60A5FA),
+    download = Color(0xFF34D399)
 )
 
 private val LightStatusColors = StatusColors(
-    ok = Color(0xFF146C2E),
-    okContainer = Color(0xFFC4EED0),
-    onOkContainer = Color(0xFF072711),
-    warn = Color(0xFF8C5A00),
-    warnContainer = Color(0xFFFFE0A6),
-    onWarnContainer = Color(0xFF2B1800),
-    danger = Color(0xFFB3261E),
-    dangerContainer = Color(0xFFF9DEDC),
-    onDangerContainer = Color(0xFF410E0B),
-    upload = Color(0xFF755A2A),
-    download = Color(0xFF136A58)
+    ok = Color(0xFF16A34A),
+    okContainer = Color(0xFFDCFCE7),
+    onOkContainer = Color(0xFF14532D),
+    warn = Color(0xFFD97706),
+    warnContainer = Color(0xFFFEF3C7),
+    onWarnContainer = Color(0xFF78350F),
+    danger = Color(0xFFDC2626),
+    dangerContainer = Color(0xFFFEE2E2),
+    onDangerContainer = Color(0xFF7F1D1D),
+    upload = Color(0xFF3568F0),
+    download = Color(0xFF059669)
 )
 
 val LocalStatusColors = staticCompositionLocalOf { DarkStatusColors }
 
-/** Curated warm mineral-charcoal & botanical-teal tonal dark palette (used when Dynamic Color is off or SDK < 31). */
-private val TunClashDarkScheme = darkColorScheme(
-    primary = Color(0xFF7FD9C4),
-    onPrimary = Color(0xFF00382D),
-    primaryContainer = Color(0xFF0A5143),
-    onPrimaryContainer = Color(0xFFA0F6E0),
-    secondary = Color(0xFFB1CCC3),
-    onSecondary = Color(0xFF1C352E),
-    secondaryContainer = Color(0xFF334B44),
-    onSecondaryContainer = Color(0xFFCCE8DF),
-    tertiary = Color(0xFFE5C48D),
-    onTertiary = Color(0xFF422C05),
-    tertiaryContainer = Color(0xFF5A4319),
-    onTertiaryContainer = Color(0xFFFFDEA8),
-    error = Color(0xFFFFB4AB),
-    onError = Color(0xFF690005),
-    errorContainer = Color(0xFF93000A),
-    onErrorContainer = Color(0xFFFFDAD6),
-    background = Color(0xFF111412),
-    onBackground = Color(0xFFE1E3E0),
-    surface = Color(0xFF111412),
-    onSurface = Color(0xFFE1E3E0),
-    surfaceVariant = Color(0xFF3F4945),
-    onSurfaceVariant = Color(0xFFBEC9C4),
-    surfaceContainerLowest = Color(0xFF0C0F0D),
-    surfaceContainerLow = Color(0xFF181C1A),
-    surfaceContainer = Color(0xFF1E2320),
-    surfaceContainerHigh = Color(0xFF272D29),
-    surfaceContainerHighest = Color(0xFF313834),
-    outline = Color(0xFF88938E),
-    outlineVariant = Color(0xFF3F4945)
+/** Clean neutral dark palette paired with FhClash brand blue (no Monet/dynamic tint). */
+private val FhClashDarkScheme = darkColorScheme(
+    primary = Color(0xFF5E8BFF),
+    onPrimary = Color(0xFFFFFFFF),
+    primaryContainer = Color(0xFF1D2E57),
+    onPrimaryContainer = Color(0xFFDCE6FF),
+    secondary = Color(0xFF94A3B8),
+    onSecondary = Color(0xFF0F172A),
+    secondaryContainer = Color(0xFF232B3A),
+    onSecondaryContainer = Color(0xFFE2E8F0),
+    tertiary = Color(0xFF38BDF8),
+    onTertiary = Color(0xFF082F49),
+    tertiaryContainer = Color(0xFF12344D),
+    onTertiaryContainer = Color(0xFFBAE6FD),
+    error = Color(0xFFF87171),
+    onError = Color(0xFF450A0A),
+    errorContainer = Color(0xFF5C1B1B),
+    onErrorContainer = Color(0xFFFECACA),
+    background = Color(0xFF111318),
+    onBackground = Color(0xFFF1F5F9),
+    surface = Color(0xFF111318),
+    onSurface = Color(0xFFF1F5F9),
+    surfaceVariant = Color(0xFF282D38),
+    onSurfaceVariant = Color(0xFF94A3B8),
+    surfaceContainerLowest = Color(0xFF0C0E12),
+    surfaceContainerLow = Color(0xFF1A1D24),
+    surfaceContainer = Color(0xFF20242D),
+    surfaceContainerHigh = Color(0xFF272C37),
+    surfaceContainerHighest = Color(0xFF313745),
+    outline = Color(0xFF64748B),
+    outlineVariant = Color(0xFF2E3440)
 )
 
-/** Curated warm alabaster & deep botanical-teal light palette. */
-private val TunClashLightScheme = lightColorScheme(
-    primary = Color(0xFF136A58),
+/** Clean neutral white & brand blue light palette (no Monet/dynamic tint). */
+private val FhClashLightScheme = lightColorScheme(
+    primary = Color(0xFF3568F0),
     onPrimary = Color(0xFFFFFFFF),
-    primaryContainer = Color(0xFFA6F2DC),
-    onPrimaryContainer = Color(0xFF002019),
-    secondary = Color(0xFF4A635B),
+    primaryContainer = Color(0xFFE6EEFF),
+    onPrimaryContainer = Color(0xFF15368A),
+    secondary = Color(0xFF475569),
     onSecondary = Color(0xFFFFFFFF),
-    secondaryContainer = Color(0xFFCCE8DE),
-    onSecondaryContainer = Color(0xFF062019),
-    tertiary = Color(0xFF755A2A),
+    secondaryContainer = Color(0xFFE8EDF5),
+    onSecondaryContainer = Color(0xFF1E293B),
+    tertiary = Color(0xFF0284C7),
     onTertiary = Color(0xFFFFFFFF),
-    tertiaryContainer = Color(0xFFFFDEA8),
-    onTertiaryContainer = Color(0xFF271900),
-    error = Color(0xFFBA1A1A),
+    tertiaryContainer = Color(0xFFE0F2FE),
+    onTertiaryContainer = Color(0xFF0C4A6E),
+    error = Color(0xFFDC2626),
     onError = Color(0xFFFFFFFF),
-    errorContainer = Color(0xFFFFDAD6),
-    onErrorContainer = Color(0xFF410E0B),
-    background = Color(0xFFF7FAF7),
-    onBackground = Color(0xFF181D1B),
-    surface = Color(0xFFF7FAF7),
-    onSurface = Color(0xFF181D1B),
-    surfaceVariant = Color(0xFFDAE5DF),
-    onSurfaceVariant = Color(0xFF3F4945),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D),
+    background = Color(0xFFF4F6FA),
+    onBackground = Color(0xFF111827),
+    surface = Color(0xFFF4F6FA),
+    onSurface = Color(0xFF111827),
+    surfaceVariant = Color(0xFFE5EAF2),
+    onSurfaceVariant = Color(0xFF64748B),
     surfaceContainerLowest = Color(0xFFFFFFFF),
-    surfaceContainerLow = Color(0xFFF0F4F0),
-    surfaceContainer = Color(0xFFE9EFEA),
-    surfaceContainerHigh = Color(0xFFE1E8E2),
-    surfaceContainerHighest = Color(0xFFD8E0D9),
-    outline = Color(0xFF6F7975),
-    outlineVariant = Color(0xFFBEC9C4)
+    surfaceContainerLow = Color(0xFFFFFFFF),
+    surfaceContainer = Color(0xFFFFFFFF),
+    surfaceContainerHigh = Color(0xFFEDF1F7),
+    surfaceContainerHighest = Color(0xFFE2E8F0),
+    outline = Color(0xFF94A3B8),
+    outlineVariant = Color(0xFFDCE3ED)
 )
 
 val ExpressiveTypography = Typography(
@@ -240,17 +236,10 @@ object ExpressiveMotion {
 @Composable
 fun TunClashTheme(
     darkTheme: Boolean,
-    dynamicColor: Boolean = true,
+    @Suppress("UNUSED_PARAMETER") dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
-    val ctx = LocalContext.current
-    val colorScheme = when {
-        dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
-            if (darkTheme) dynamicDarkColorScheme(ctx) else dynamicLightColorScheme(ctx)
-        }
-        darkTheme -> TunClashDarkScheme
-        else -> TunClashLightScheme
-    }
+    val colorScheme = if (darkTheme) FhClashDarkScheme else FhClashLightScheme
     val statusColors = if (darkTheme) DarkStatusColors else LightStatusColors
 
     CompositionLocalProvider(LocalStatusColors provides statusColors) {

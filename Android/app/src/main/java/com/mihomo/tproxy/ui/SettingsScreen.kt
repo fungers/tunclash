@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.FilterAlt
+import androidx.compose.material.icons.rounded.Gavel
 import androidx.compose.material.icons.rounded.Hub
 import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.Layers
@@ -87,7 +88,8 @@ fun SettingsScreen(
     onOpenLogs: () -> Unit,
     onOpenConnections: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
-    onOpenRules: () -> Unit = {}
+    onOpenRules: () -> Unit = {},
+    onOpenDisclaimer: () -> Unit = {}
 ) {
     val s by vm.settings.collectAsStateWithLifecycle()
     val core by vm.coreState.collectAsStateWithLifecycle()
@@ -161,10 +163,7 @@ fun SettingsScreen(
         ExpressiveListGroup {
             Surface(
                 modifier = Modifier.fillMaxWidth(),
-                shape = expressiveItemShape(
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) ExpressiveItemPosition.FIRST
-                    else ExpressiveItemPosition.SINGLE
-                ),
+                shape = expressiveItemShape(ExpressiveItemPosition.SINGLE),
                 color = cs.surfaceContainerLow
             ) {
                 Column(Modifier.padding(16.dp)) {
@@ -172,20 +171,6 @@ fun SettingsScreen(
                     Spacer(Modifier.height(10.dp))
                     ConnectedThemeSelector(selected = s.themeMode, onSelect = { vm.setTheme(it) })
                 }
-            }
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                ExpressiveListItem(
-                    title = "壁纸动态取色",
-                    subtitle = if (s.dynamicColor) "已开启 · 随系统壁纸自动生成色调" else "使用 TunClash 矿石青灰配色",
-                    leadingIcon = Icons.Rounded.Palette,
-                    position = ExpressiveItemPosition.LAST,
-                    trailing = {
-                        ExpressiveSwitch(
-                            checked = s.dynamicColor,
-                            onCheckedChange = { vm.setDynamicColor(it) }
-                        )
-                    }
-                )
             }
         }
 
@@ -591,16 +576,29 @@ fun SettingsScreen(
         SectionHeader("关于")
         ExpressiveListGroup {
             ExpressiveListItem(
-                title = "TunClash",
+                title = "FhClash",
                 subtitle = "v${BuildConfig.VERSION_NAME}",
                 leadingIcon = Icons.Rounded.Info,
                 position = ExpressiveItemPosition.FIRST
             )
             ExpressiveListItem(
                 title = "开源仓库",
-                subtitle = "github.com/De4869/tunclash",
+                subtitle = "github.com/fungers/tunclash",
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { runCatching { uriHandler.openUri("https://github.com/fungers/tunclash") } }
+            )
+            ExpressiveListItem(
+                title = "开源协议与致谢",
+                subtitle = "MIT License · 基于上游 De4869/tunclash",
                 position = ExpressiveItemPosition.MIDDLE,
                 onClick = { runCatching { uriHandler.openUri("https://github.com/De4869/tunclash") } }
+            )
+            ExpressiveListItem(
+                title = "免责声明",
+                subtitle = "使用条款、隐私说明与开源许可",
+                leadingIcon = Icons.Rounded.Gavel,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = onOpenDisclaimer
             )
             ExpressiveListItem(
                 title = "检查应用更新",
@@ -618,7 +616,8 @@ fun SettingsScreen(
             )
         }
 
-        Spacer(Modifier.height(24.dp))
+        // Clearance for floating bottom sliding dock
+        Spacer(Modifier.height(98.dp))
     }
 
     if (showIpv6Warning) {
@@ -682,7 +681,7 @@ fun SettingsScreen(
                 Button(onClick = {
                     runCatching {
                         uriHandler.openUri(
-                            update.appUpdateUrl.ifBlank { "https://github.com/De4869/tunclash/releases/latest" }
+                            update.appUpdateUrl.ifBlank { "https://github.com/fungers/tunclash/releases/latest" }
                         )
                     }
                     showAppUpdate = false

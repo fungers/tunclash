@@ -14,6 +14,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
@@ -52,7 +53,7 @@ class SettingsRepositoryTest {
         assertEquals("global", repo.settings.value.mode)
         assertTrue(repo.settings.value.ipv6)
         assertEquals("dark", repo.settings.value.themeMode)
-        assertTrue(repo.settings.value.dynamicColor)
+        assertFalse(repo.settings.value.dynamicColor)
         assertTrue(repo.paused.value)
         assertEquals(1024L to 2048L, repo.trafficTotals.value)
         assertEquals("p1", repo.activeId.value)

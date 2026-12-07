@@ -1,10 +1,10 @@
 #!/system/bin/sh
 SKIPUNZIP=0
 MOD_VER=$(sed -n 's/^version=//p' "$MODPATH/module.prop" 2>/dev/null | head -n 1 | tr -d '\r')
-[ -z "$MOD_VER" ] && MOD_VER="v1.6.6"
+[ -z "$MOD_VER" ] && MOD_VER="v1.7.0"
 
 ui_print "****************************************"
-ui_print "  TunClash 内核 $MOD_VER"
+ui_print "  FhClash 内核 $MOD_VER"
 ui_print "  mihomo 透明代理 · TUN 全局接管"
 ui_print "****************************************"
 

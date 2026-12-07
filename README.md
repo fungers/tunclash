@@ -1,9 +1,11 @@
-# TunClash · mihomo 透明代理
+# FhClash · mihomo 透明代理
 
-[![CI](https://github.com/De4869/tunclash/actions/workflows/ci.yml/badge.svg)](https://github.com/De4869/tunclash/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/De4869/tunclash)](https://github.com/De4869/tunclash/releases)
+[![CI](https://github.com/fungers/tunclash/actions/workflows/ci.yml/badge.svg)](https://github.com/fungers/tunclash/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/fungers/tunclash)](https://github.com/fungers/tunclash/releases)
 ![Android](https://img.shields.io/badge/Android-8.0%2B-3ddc84)
 ![License](https://img.shields.io/badge/license-MIT-blue)
+
+> 基于上游 [De4869/tunclash](https://github.com/De4869/tunclash) 持续定制与优化，完整保留原项目 **MIT License** 开源协议。
 
 给 **已 Root 的安卓手机**（KernelSU / Magisk / APatch / SukiSU）用的 mihomo 透明代理方案：
 **App 图形界面 + mihomo 内核（构建时拉取最新 release）+ Root 级 TUN 全局接管**，不占用系统 VPN 入口，状态栏不会出现 VPN 图标，也不会被"检测 VPN"的 App 识别。
@@ -71,7 +73,7 @@
 
 ### 3.1 下载
 
-产物在 [Releases](https://github.com/De4869/tunclash/releases) 页面：
+产物在 [Releases](https://github.com/fungers/tunclash/releases) 页面：
 
 | 文件 | 用途 |
 |---|---|

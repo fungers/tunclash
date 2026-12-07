@@ -3,6 +3,7 @@ package com.mihomo.tproxy.ui
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -12,16 +13,20 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
-import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -76,7 +81,7 @@ fun NodesScreen(vm: NodesViewModel) {
     var sortByDelay by remember { mutableStateOf(false) }
     var onlyAlive by remember { mutableStateOf(false) }
 
-    val listState = rememberLazyListState()
+    val gridState = rememberLazyGridState()
     val scope = rememberCoroutineScope()
     val view = LocalView.current
 
@@ -106,11 +111,14 @@ fun NodesScreen(vm: NodesViewModel) {
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
+            .fillMaxSize()
+            .padding(horizontal = 16.dp)
     ) {
         Spacer(Modifier.height(10.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Row(
+            modifier = Modifier.padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Column(Modifier.weight(1f)) {
                 Text("节点", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface)
                 Text(
@@ -238,8 +246,8 @@ fun NodesScreen(vm: NodesViewModel) {
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                         scope.launch {
-                            // +1 accounts for the group header item at index 0
-                            listState.animateScrollToItem(selectedIndexInList + 1)
+                            // +1 accounts for the full-span group header item at index 0
+                            gridState.animateScrollToItem(selectedIndexInList + 1)
                         }
                     },
                     modifier = Modifier.size(34.dp)
@@ -262,13 +270,15 @@ fun NodesScreen(vm: NodesViewModel) {
                 subtitle = "去「订阅」添加订阅链接或粘贴节点分享链接"
             )
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxWidth(),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-                contentPadding = PaddingValues(bottom = 24.dp)
+            LazyVerticalGrid(
+                columns = GridCells.Fixed(2),
+                state = gridState,
+                modifier = Modifier.fillMaxSize(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                contentPadding = PaddingValues(bottom = 98.dp)
             ) {
-                item {
+                item(span = { GridItemSpan(2) }) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -293,7 +303,7 @@ fun NodesScreen(vm: NodesViewModel) {
                 items(filtered, key = { "${group.name}:$it" }) { name ->
                     val info = nodeMap[name]
                     val selected = group.now == name
-                    ExpressiveNodeRow(
+                    ExpressiveNodeGridCard(
                         name = name,
                         info = info,
                         selected = selected,
@@ -324,7 +334,7 @@ private fun groupTypeLabel(type: String): String = when (type) {
 }
 
 @Composable
-private fun ExpressiveNodeRow(
+private fun ExpressiveNodeGridCard(
     name: String,
     info: NodeInfo?,
     selected: Boolean,
@@ -334,7 +344,7 @@ private fun ExpressiveNodeRow(
 ) {
     val cs = MaterialTheme.colorScheme
     val corner by animateDpAsState(
-        targetValue = if (selected) 24.dp else 16.dp,
+        targetValue = if (selected) 20.dp else 16.dp,
         animationSpec = ExpressiveMotion.fastSpatial(),
         label = "nodeCorner"
     )
@@ -354,11 +364,13 @@ private fun ExpressiveNodeRow(
     Surface(
         modifier = Modifier
             .fillMaxWidth()
-            .expressivePressScale(interaction, pressedScale = 0.98f),
+            .heightIn(min = 94.dp)
+            .expressivePressScale(interaction, pressedScale = 0.97f),
         shape = RoundedCornerShape(corner),
-        color = bg
+        color = bg,
+        border = if (selected) BorderStroke(1.5.dp, cs.primary) else null
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .clickable(
@@ -366,41 +378,55 @@ private fun ExpressiveNodeRow(
                     indication = ripple(color = fg),
                     onClick = onClick
                 )
-                .padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalAlignment = Alignment.CenterVertically
+                .padding(horizontal = 12.dp, vertical = 11.dp),
+            verticalArrangement = Arrangement.SpaceBetween
         ) {
-            RegionAvatar(name = name, selected = selected)
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.Top
+            ) {
+                RegionFlagAvatar(code = regionCodeOf(name), selected = selected, size = 28.dp)
+                Spacer(Modifier.width(8.dp))
                 Text(
                     text = name,
                     style = MaterialTheme.typography.titleSmall,
                     color = fg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-                Spacer(Modifier.height(2.dp))
+                if (selected) {
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        Icons.Rounded.CheckCircle,
+                        contentDescription = "当前节点",
+                        tint = cs.primary,
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
                 Text(
                     text = (info?.type ?: "策略组") + (if (info != null && info.udp) " · UDP" else ""),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = subFg
+                    style = MaterialTheme.typography.labelSmall,
+                    color = subFg,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
                 )
-            }
-            if (info != null) {
-                DelayBadge(
-                    delay = info.delay,
-                    testing = testing,
-                    onClick = onTestDelay
-                )
-            }
-            if (selected) {
-                Spacer(Modifier.width(8.dp))
-                Icon(
-                    Icons.Rounded.CheckCircle,
-                    contentDescription = "当前节点",
-                    tint = cs.primary,
-                    modifier = Modifier.size(20.dp)
-                )
+                if (info != null) {
+                    Spacer(Modifier.width(4.dp))
+                    DelayBadge(
+                        delay = info.delay,
+                        testing = testing,
+                        onClick = onTestDelay
+                    )
+                }
             }
         }
     }

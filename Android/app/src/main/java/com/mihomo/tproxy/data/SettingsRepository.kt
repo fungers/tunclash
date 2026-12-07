@@ -189,7 +189,7 @@ class SettingsRepository(
             val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrNull() ?: JSONObject()
             return ProxySettings(
                 themeMode = j.optString("themeMode", "system"),
-                dynamicColor = j.optBoolean("dynamicColor", true),
+                dynamicColor = j.optBoolean("dynamicColor", false),
                 mode = j.optString("mode", "rule"),
                 rulePreset = j.optString("rulePreset", "smart"),
                 dnsPreset = j.optString("dnsPreset", "cn"),

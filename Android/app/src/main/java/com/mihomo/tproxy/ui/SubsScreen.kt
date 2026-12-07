@@ -92,7 +92,7 @@ fun SubsScreen(vm: SubsViewModel, onAddClick: () -> Unit) {
 
         LazyColumn(
             verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = 24.dp)
+            contentPadding = PaddingValues(bottom = 98.dp)
         ) {
             item {
                 MergeBannerCard(profiles = profiles, onMerge = { vm.mergeAll() })
