@@ -797,8 +797,25 @@ class CoreRepository(
                 core.clearPauseFlag()
                 val next = settingsRepo.settings.value.copy(mode = mode)
                 settingsRepo.updateSettings(next)
-                if (api.version() != null || core.status()) api.setMode(mode)
+                if (api.version() != null || core.status()) {
+                    if (mode == "global") {
+                        val groups = _proxiesState.value.groups
+                        val globalGroup = groups.firstOrNull { it.name == "GLOBAL" }
+                        if (globalGroup != null &&
+                            (globalGroup.now.isBlank() ||
+                                globalGroup.now.equals("DIRECT", ignoreCase = true) ||
+                                globalGroup.now.equals("REJECT", ignoreCase = true))
+                        ) {
+                            val preferred = activeMainGroupName().takeIf { it in globalGroup.nodes }
+                                ?: resolveActiveLeafNode(groups).takeIf { it.isNotBlank() && it in globalGroup.nodes }
+                            if (preferred != null) api.select("GLOBAL", preferred)
+                        }
+                    }
+                    api.setMode(mode)
+                    api.closeAllConnections()
+                }
                 _coreState.update { it.copy(mode = mode, paused = false) }
+                lastIpNodeKey = ""
                 emitMessage(
                     when (mode) {
                         "global" -> "全局代理"
@@ -806,7 +823,7 @@ class CoreRepository(
                         else -> "规则模式"
                     }
                 )
-                checkOutboundIp(delayMs = 200L)
+                checkOutboundIp(delayMs = 150L)
             } finally {
                 onComplete()
             }
@@ -852,14 +869,35 @@ class CoreRepository(
             emitMessage("设置已保存，启动内核后生效")
             return@withLock true
         }
+        val tunChanged = prevSettings.perAppEnabled != s.perAppEnabled ||
+            prevSettings.perAppWhitelist != s.perAppWhitelist ||
+            prevSettings.perAppPackages != s.perAppPackages ||
+            prevSettings.tunStack != s.tunStack ||
+            prevSettings.mtu != s.mtu ||
+            prevSettings.ipv6 != s.ipv6
         if (api.reloadConfig(CoreManager.CONFIG)) {
             settingsRepo.updateSettings(s)
             // Wait for sing-tun to finish recreating mihomo0 before PATCH /configs;
             // patching mid-init can tear down the TUN adapter permanently.
             delay(1200)
+            if (tunChanged && !core.isTunHealthy()) {
+                // Rare hot-reload TUN tear-down recovery: perform a clean cold restart so
+                // per-app apps (such as browsers) never stall on broken policy rules.
+                expectingStop = true
+                try { core.stop() } finally { expectingStop = false }
+                delay(300)
+                if (!startEngineLocked()) {
+                    emitMessage("配置已保存，但内核重启失败，请手动重启代理")
+                    return@withLock true
+                }
+                emitMessage("配置已重启生效")
+                return@withLock true
+            }
             if (prevSettings.ipv6 != s.ipv6) core.syncIpv6Rules()
             core.syncTetherBypass()
             bindPhysicalUplink()
+            api.closeAllConnections()
+            api.flushDnsCache()
             if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
             emitMessage("配置已热重载")
             return@withLock true
@@ -930,11 +968,16 @@ class CoreRepository(
                         core.syncTetherBypass()
                         bindPhysicalUplink()
                     }
+                    api.closeAllConnections()
+                    api.flushDnsCache()
                     val mode = desiredMode()
                     val modeApplied = api.setMode(mode)
-                    delay(300)
+                    lastIpNodeKey = ""
+                    _outboundIpState.value = OutboundIpState(loading = true, viaProxy = mode != "direct")
+                    delay(200)
                     refreshProxies()
                     if (modeApplied) _coreState.update { it.copy(mode = mode, paused = false) }
+                    checkOutboundIp(delayMs = 150L)
                     emitMessage("已切换到「$name」· ${_proxiesState.value.nodes.size} 个节点")
                 } finally {
                     _coreState.update { it.copy(busy = false) }
@@ -1014,13 +1057,25 @@ class CoreRepository(
     }
 
     fun selectNode(group: String, node: String) {
+        // Optimistically update the selected node in UI immediately.
+        _proxiesState.update { st ->
+            st.copy(groups = st.groups.map { g -> if (g.name == group) g.copy(now = node) else g })
+        }
         scope.launch {
-            api.select(group, node)
+            val ok = api.select(group, node)
+            if (ok) {
+                // Close all existing TCP/UDP(QUIC) sessions immediately so browsers and apps
+                // switch to the newly selected node right away instead of sticking to the old
+                // node until keep-alive/QUIC timeouts expire.
+                api.closeAllConnections()
+            }
             lastIpNodeKey = ""
-            _outboundIpState.value = OutboundIpState()
-            delay(120)
+            val viaProxy = _coreState.value.connected && _coreState.value.mode != "direct"
+            _outboundIpState.value = OutboundIpState(loading = true, viaProxy = viaProxy)
+            delay(80)
             refreshProxies()
-            emitMessage("已切换: $node")
+            checkOutboundIp(delayMs = 100L)
+            emitMessage(if (ok) "已切换: $node" else "切换失败: $node")
         }
     }
 
@@ -1276,8 +1331,11 @@ class CoreRepository(
         if (autoSelectBest) {
             val selected = selectBestInGroup(groupName, best.key)
             if (selected) {
-                delay(200)
+                api.closeAllConnections()
+                lastIpNodeKey = ""
+                delay(120)
                 refreshProxies()
+                checkOutboundIp(delayMs = 100L)
                 emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
             } else {
                 emitMessage("测速完成：最快 ${best.key} · ${best.value}ms（当前策略组无法直接切换）")
@@ -1456,8 +1514,12 @@ class CoreRepository(
         val c = URL(url).openConnection(proxy) as HttpURLConnection
         c.connectTimeout = 5000
         c.readTimeout = 6000
+        c.useCaches = false
         c.setRequestProperty("User-Agent", "TunClash/${BuildConfig.VERSION_NAME}")
         c.setRequestProperty("Accept", "application/json")
+        // Force a fresh socket instead of reusing HttpURLConnection's keep-alive pool,
+        // which otherwise stays pinned to the previously selected proxy node.
+        c.setRequestProperty("Connection", "close")
         try {
             if (c.responseCode !in 200..299) return null
             val text = c.inputStream.bufferedReader().readText()

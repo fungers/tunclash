@@ -277,11 +277,7 @@ fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
                             it.uid.toString().contains(query) ||
                             (it.userId > 0 && it.userId.toString() == query.trim())
                     }
-                    .sortedWith(
-                        compareByDescending<AppInstance> { selected.contains(it.key) }
-                            .thenBy { it.label.lowercase() }
-                            .thenBy { it.userId }
-                    )
+                    .sortedWith(AppInventory.appPickerComparator(selected))
                     .toList()
             }
             LazyColumn(

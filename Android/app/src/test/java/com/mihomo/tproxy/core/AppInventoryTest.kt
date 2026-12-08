@@ -77,4 +77,28 @@ class AppInventoryTest {
         val blacklistYaml = ConfigComposer.defaultConfig(s.copy(perAppWhitelist = false))
         assertTrue(blacklistYaml.contains("stack: mixed"))
     }
+
+    @Test
+    fun proxyPrioritySortsProxyLikelyAppsBeforeDomesticApps() {
+        val wechat = AppInstance("com.tencent.mm", "com.tencent.mm", 0, "", "微信", 10100, false)
+        val taobao = AppInstance("com.taobao.taobao", "com.taobao.taobao", 0, "", "淘宝", 10101, false)
+        val unknown = AppInstance("com.example.notes", "com.example.notes", 0, "", "Notes", 10102, false)
+        val telegram = AppInstance("org.telegram.messenger", "org.telegram.messenger", 0, "", "Telegram", 10103, false)
+        val telegramClone = AppInstance("999:org.telegram.messenger", "org.telegram.messenger", 999, "分身 · 999", "Telegram", 99910103, false)
+        val via = AppInstance("mark.via", "mark.via", 0, "", "Via", 10440, false)
+        val chatgpt = AppInstance("com.openai.chatgpt", "com.openai.chatgpt", 0, "", "ChatGPT", 10104, false)
+        val sysApp = AppInstance("com.android.settings", "com.android.settings", 0, "", "设置", 1000, true)
+
+        val sorted = listOf(wechat, sysApp, taobao, unknown, telegramClone, via, telegram, chatgpt)
+            .sortedWith(AppInventory.appPickerComparator(selected = setOf("mark.via")))
+
+        assertEquals("mark.via", sorted[0].key) // selected always first
+        assertEquals("com.openai.chatgpt", sorted[1].key)
+        assertEquals("org.telegram.messenger", sorted[2].key)
+        assertEquals("999:org.telegram.messenger", sorted[3].key)
+        assertEquals("com.example.notes", sorted[4].key)
+        assertTrue(sorted.indexOf(wechat) > sorted.indexOf(unknown))
+        assertTrue(sorted.indexOf(taobao) > sorted.indexOf(unknown))
+        assertEquals("com.android.settings", sorted.last().key)
+    }
 }

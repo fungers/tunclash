@@ -326,6 +326,15 @@ class CoreManager(private val ctx: Context) {
     /** Re-applies hotspot/tethering iif bypass rules after a config reload rebuilds TUN rules. */
     fun syncTetherBypass(): Boolean = RootShell.exec("sh $CTL sync-tether", 10).ok
 
+    /** Verifies mihomo0 and policy routing table 2022 are intact after a hot reload. */
+    fun isTunHealthy(): Boolean {
+        val r = RootShell.exec(
+            "ip link show mihomo0 >/dev/null 2>&1 && ip -4 rule show 2>/dev/null | grep -q 'lookup 2022' && echo ok",
+            8
+        )
+        return r.ok && r.out.contains("ok")
+    }
+
     /** Reads the controller secret currently on disk (config.yaml first, then $DIR/secret). */
     fun readRunningSecret(): String {
         val fromCfg = RootShell.exec(

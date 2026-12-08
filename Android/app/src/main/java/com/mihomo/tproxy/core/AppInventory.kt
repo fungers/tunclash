@@ -41,6 +41,142 @@ object AppInventory {
     private val PKG_UID_RE = Regex("""^package:(\S+)\s+uid:(\d+)\s*$""")
     private val PKG_ONLY_RE = Regex("""^package:(\S+)\s*$""")
 
+    // High-priority packages commonly routed through proxy (AI, overseas social/media, Google,
+    // dev tools, international browsers, overseas finance/crypto/games).
+    private val PROXY_FIRST_EXACT = setOf(
+        "com.openai.chatgpt",
+        "com.anthropic.claude",
+        "com.google.android.apps.bard",
+        "com.poe.android",
+        "ai.x.grok",
+        "com.microsoft.copilot",
+        "notion.id",
+        "com.twitter.android",
+        "com.instagram.android",
+        "com.whatsapp",
+        "com.whatsapp.w4b",
+        "com.discord",
+        "com.reddit.frontpage",
+        "jp.naver.line.android",
+        "com.snapchat.android",
+        "com.zhiliaoapp.musically",
+        "com.ss.android.ugc.trill",
+        "com.pinterest",
+        "com.linkedin.android",
+        "xyz.blueskyweb.app",
+        "org.thoughtcrime.securesms",
+        "com.google.android.youtube",
+        "com.netflix.mediaclient",
+        "com.spotify.music",
+        "tv.twitch.android.app",
+        "com.bstar.intl",
+        "com.soundcloud.android",
+        "com.android.vending",
+        "com.google.android.googlequicksearchbox",
+        "com.google.android.gm",
+        "com.google.android.apps.maps",
+        "com.google.android.apps.docs",
+        "com.google.android.apps.photos",
+        "com.google.android.apps.translate",
+        "com.google.android.apps.authenticator2",
+        "com.google.android.apps.meetings",
+        "com.google.android.keep",
+        "com.google.android.calendar",
+        "com.android.chrome",
+        "com.github.android",
+        "com.termux",
+        "com.microsoft.skydrive",
+        "com.dropbox.android",
+        "mark.via",
+        "com.microsoft.emmx",
+        "com.brave.browser",
+        "com.valvesoftware.android.steam.community",
+        "com.roblox.client",
+        "io.metamask",
+        "com.wallet.crypto.trustapp",
+        "com.paypal.android.p2pmobile",
+        "com.transferwise.android",
+        "com.ubercab",
+        "com.airbnb.android",
+        "com.booking"
+    )
+
+    private val PROXY_FIRST_PREFIXES = listOf(
+        "org.telegram.", "tw.nekomimi.", "com.radolyn.", "org.thunderdog.",
+        "com.facebook.", "com.meta.", "com.instagram.", "com.whatsapp.",
+        "com.google.android.youtube", "com.google.android.apps.youtube", "app.revanced.",
+        "com.google.android.play.", "com.chrome.",
+        "ai.perplexity.", "com.character.ai", "com.openai.", "com.anthropic.",
+        "com.netflix.", "com.spotify.", "com.disney.", "com.hbo.", "com.amazon.avod",
+        "com.github.", "com.cloudflare.", "ch.protonmail.", "me.proton.", "mega.privacy.",
+        "org.mozilla.firefox", "org.mozilla.fenix", "com.opera.", "com.kiwibrowser.",
+        "com.vivaldi.", "com.duckduckgo.", "org.torproject.",
+        "com.binance.", "com.okinc.", "com.okx.", "com.bybit.", "com.bitget.", "com.coinbase.",
+        "com.valvesoftware.", "com.epicgames.", "com.amazon.mShop", "com.ebay."
+    )
+
+    private val PROXY_HINT_KEYWORDS = listOf(
+        "telegram", "twitter", "instagram", "facebook", "whatsapp", "discord",
+        "youtube", "netflix", "spotify", "openai", "chatgpt", "claude", "anthropic",
+        "gemini", "perplexity", "github", "reddit", "tiktok", "twitch", "steam",
+        "binance", "okx", "metamask", "proton", "cloudflare", "google",
+        "firefox", "chrome", "brave", "opera", "vivaldi", "duckduckgo", "meta.ai"
+    )
+
+    private val DOMESTIC_PREFIXES = listOf(
+        "com.tencent.", "com.qq.", "com.wework.",
+        "com.eg.android.AlipayGphone", "com.taobao.", "com.tmall.", "com.alibaba.",
+        "com.autonavi.", "com.youku.", "me.ele", "com.cainiao.",
+        "com.ss.android.ugc.aweme", "com.ss.android.article.", "com.dragon.read",
+        "com.lemon.lv", "com.ss.android.lark",
+        "com.xunmeng.", "com.jingdong.", "com.sankuai.", "com.dianping.",
+        "com.sdu.didi.", "com.baidu.", "com.xingin.xhs",
+        "com.smile.gifmaker", "com.kuaishou.", "com.sina.", "com.zhihu.",
+        "tv.danmaku.bili", "com.netease.", "com.kugou.", "cn.kuwo.", "com.ximalaya.",
+        "com.qiyi.", "com.hunantv.", "ctrip.android.", "com.Qunar", "com.MobileTicket",
+        "com.tmri.", "cn.gov.", "com.chinamobile.", "com.sinovatech.", "com.ct.client",
+        "com.icbc", "com.chinamworld.", "com.cmbchina.", "com.android.bankabc",
+        "com.bankcomm.", "com.pingan.", "com.unionpay", "com.ecitic.",
+        "com.spdbccc.", "com.cib.", "com.psbc.", "com.hxb.",
+        "com.quark.browser", "com.UCMobile",
+        "com.heytap.", "com.oplus.", "com.coloros.", "com.miui.", "com.xiaomi.",
+        "com.vivo.", "com.huawei.", "com.hihonor."
+    )
+
+    /**
+     * Ranks apps so apps most likely needing proxy appear near the top of the per-app list:
+     * 0 = known proxy/overseas/AI/Google/browser apps
+     * 1 = likely overseas/proxy apps by package/label heuristic
+     * 2 = other third-party apps
+     * 3 = common mainland China domestic apps
+     * 4 = system apps (except core proxy-needed Google/Chrome apps handled in tier 0)
+     */
+    fun proxyPriority(app: AppInstance): Int {
+        val pkg = app.pkg
+        val pkgLower = pkg.lowercase()
+        val labelLower = app.label.lowercase()
+        if (pkg in PROXY_FIRST_EXACT || PROXY_FIRST_PREFIXES.any { pkgLower.startsWith(it) }) {
+            return 0
+        }
+        if (DOMESTIC_PREFIXES.any { pkg.startsWith(it, ignoreCase = true) }) {
+            return if (app.system) 4 else 3
+        }
+        if (app.system) {
+            return if (pkgLower.startsWith("com.google.android.apps.") || pkgLower.contains("vending")) 1 else 4
+        }
+        if (PROXY_HINT_KEYWORDS.any { pkgLower.contains(it) || labelLower.contains(it) }) {
+            return 1
+        }
+        return 2
+    }
+
+    /** Comparator used by the per-app picker: selected first, then proxy-likely apps first. */
+    fun appPickerComparator(selected: Set<String>): Comparator<AppInstance> =
+        compareByDescending<AppInstance> { selected.contains(it.key) }
+            .thenBy { proxyPriority(it) }
+            .thenBy { it.label.lowercase() }
+            .thenBy { it.userId }
+
     /** Primary user 0 keeps bare package name for full backward compatibility with saved settings. */
     fun encodeKey(userId: Int, pkg: String): String {
         val clean = pkg.trim()
