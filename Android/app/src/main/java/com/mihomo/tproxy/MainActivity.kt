@@ -352,7 +352,8 @@ fun AppRoot(
                                     onOpenNodes = { switchTab(Routes.NODES) },
                                     onOpenLogs = { navController.navigate(Routes.LOGS) },
                                     onOpenTest = { navController.navigate(Routes.TEST) },
-                                    onOpenConnections = { navController.navigate(Routes.CONNECTIONS) }
+                                    onOpenConnections = { navController.navigate(Routes.CONNECTIONS) },
+                                    onOpenApps = { navController.navigate(Routes.APPS) }
                                 )
                             }
                             composable(Routes.NODES) {

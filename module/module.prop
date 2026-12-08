@@ -1,7 +1,7 @@
 id=mihomo_tproxy
 name=FhClash 内核
-version=v1.7.0
-versionCode=28
+version=v1.7.1
+versionCode=29
 author=FhClash
 description=Root 级 mihomo 透明代理（TUN 全局接管，不占用 VPN 入口）。内置 WebUI，可脱离 App 独立使用；配合 FhClash App 体验更佳。
 updateJson=https://github.com/fungers/tunclash/releases/latest/download/update.json

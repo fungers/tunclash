@@ -148,9 +148,12 @@ object ConfigComposer {
         b.append("  auto-route: true\n")
         b.append("  auto-detect-interface: true\n")
         b.append("  dns-hijack:\n    - any:53\n")
-        if (s.perAppEnabled && s.perAppWhitelist && s.perAppUids.isNotEmpty()) {
+        if (s.perAppEnabled && s.perAppWhitelist) {
             b.append("  include-uid:\n")
-            s.perAppUids.sorted().forEach { b.append("    - ").append(it).append("\n") }
+            // When whitelist mode is enabled with no apps selected yet, pin an unused sentinel UID
+            // instead of falling back to global capture so non-selected apps stay completely direct.
+            val uids = s.perAppUids.ifEmpty { setOf(999999) }
+            uids.sorted().forEach { b.append("    - ").append(it).append("\n") }
         } else {
             val excluded = if (s.perAppEnabled && !s.perAppWhitelist) {
                 TETHER_EXCLUDE_UIDS + s.perAppUids

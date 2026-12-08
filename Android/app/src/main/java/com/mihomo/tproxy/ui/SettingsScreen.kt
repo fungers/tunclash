@@ -209,27 +209,34 @@ fun SettingsScreen(
             )
             ExpressiveListItem(
                 title = "分应用代理",
-                subtitle = if (!s.perAppEnabled) "关闭"
-                else (if (s.perAppWhitelist) "白名单 " else "黑名单 ") + "${s.perAppPackages.size} 个应用",
+                subtitle = if (!s.perAppEnabled) "关闭 · 全部应用走代理（点此挑选应用与多开分身）"
+                else (if (s.perAppWhitelist) "白名单 · 仅选中的 ${s.perAppPackages.size} 个应用走代理"
+                else "黑名单 · 选中的 ${s.perAppPackages.size} 个应用直连"),
                 leadingIcon = Icons.Rounded.Apps,
                 position = if (s.perAppEnabled) ExpressiveItemPosition.MIDDLE else ExpressiveItemPosition.LAST,
+                onClick = onOpenApps,
                 trailing = {
                     ExpressiveSwitch(
                         checked = s.perAppEnabled,
-                        onCheckedChange = { vm.applySettings(s.copy(perAppEnabled = it)) }
+                        onCheckedChange = { on ->
+                            // First-time enable with empty list defaults to whitelist (only selected apps proxied).
+                            val nextWhitelist = if (on && s.perAppPackages.isEmpty()) true else s.perAppWhitelist
+                            vm.applySettings(s.copy(perAppEnabled = on, perAppWhitelist = nextWhitelist))
+                        }
                     )
                 }
             )
             if (s.perAppEnabled) {
                 ExpressiveListItem(
-                    title = "管理应用",
-                    subtitle = "选择需要" + (if (s.perAppWhitelist) "走代理" else "直连") + "的应用",
+                    title = "管理应用（支持双开 / 三开 / 四开）",
+                    subtitle = "独立勾选主空间与各分身/多开空间的应用",
                     position = ExpressiveItemPosition.MIDDLE,
                     onClick = onOpenApps
                 )
                 ExpressiveListItem(
-                    title = "白名单模式",
-                    subtitle = if (s.perAppWhitelist) "仅选中应用进入隧道并按规则分流" else "黑名单：选中应用绕过代理",
+                    title = "仅选中应用走代理（白名单）",
+                    subtitle = if (s.perAppWhitelist) "已开启：未勾选应用完全不进代理内核，保持原生直连"
+                    else "当前为黑名单：未勾选应用全部走代理",
                     position = ExpressiveItemPosition.LAST,
                     trailing = {
                         ExpressiveSwitch(

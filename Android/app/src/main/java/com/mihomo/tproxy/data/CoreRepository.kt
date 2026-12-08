@@ -3,6 +3,7 @@ package com.mihomo.tproxy.data
 import android.app.Application
 import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.HandoffNotifier
+import com.mihomo.tproxy.core.AppInventory
 import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.core.CoreManager
 import com.mihomo.tproxy.core.CoreUpdater
@@ -540,12 +541,8 @@ class CoreRepository(
         }
     }
 
-    private fun resolveUids(packages: Set<String>): Set<Int> {
-        val pm = app.packageManager
-        return packages.mapNotNull { p ->
-            runCatching { pm.getApplicationInfo(p, 0).uid }.getOrNull()
-        }.toSet()
-    }
+    private fun resolveUids(packages: Set<String>): Set<Int> =
+        AppInventory.resolveUids(app, packages)
 
     private fun writeValidated(yaml: String): Boolean {
         val (ok, out) = core.validateConfig(yaml)

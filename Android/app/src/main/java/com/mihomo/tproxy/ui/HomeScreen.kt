@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -93,7 +94,8 @@ fun HomeScreen(
     onOpenNodes: () -> Unit,
     onOpenLogs: () -> Unit,
     onOpenTest: () -> Unit = {},
-    onOpenConnections: () -> Unit = {}
+    onOpenConnections: () -> Unit = {},
+    onOpenApps: () -> Unit = {}
 ) {
     val state by vm.coreState.collectAsStateWithLifecycle()
     val proxies by vm.proxiesState.collectAsStateWithLifecycle()
@@ -221,11 +223,15 @@ fun HomeScreen(
 
             Spacer(Modifier.height(10.dp))
 
-            // Standalone Outbound Mode Card ("出站" + 规则 / 全局 / 直连)
+            // Standalone Outbound Mode Card ("出站" + 规则 / 全局 / 直连 + 分应用快捷入口)
             OutboundModeCard(
                 selectedMode = state.mode,
                 paused = state.paused,
-                onSelect = { vm.setMode(it) }
+                perAppEnabled = settings.perAppEnabled,
+                perAppWhitelist = settings.perAppWhitelist,
+                perAppCount = settings.perAppPackages.size,
+                onSelect = { vm.setMode(it) },
+                onOpenApps = onOpenApps
             )
 
             Spacer(Modifier.height(10.dp))
@@ -814,14 +820,17 @@ private fun HeroIpPowerCard(
 private fun OutboundModeCard(
     selectedMode: String,
     paused: Boolean,
-    onSelect: (String) -> Unit
+    perAppEnabled: Boolean,
+    perAppWhitelist: Boolean,
+    perAppCount: Int,
+    onSelect: (String) -> Unit,
+    onOpenApps: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
-    val modeDesc = when {
-        paused -> "已暂停"
-        selectedMode == "global" -> "全部流量走代理"
-        selectedMode == "direct" -> "全部流量直连"
-        else -> "按规则智能分流"
+    val perAppBadgeText = when {
+        !perAppEnabled -> "全部应用"
+        perAppWhitelist -> "仅 $perAppCount 个应用"
+        else -> "排除 $perAppCount 个应用"
     }
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -850,11 +859,33 @@ private fun OutboundModeCard(
                     color = cs.onSurface,
                     modifier = Modifier.weight(1f)
                 )
-                Text(
-                    text = modeDesc,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = cs.onSurfaceVariant
-                )
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (perAppEnabled) cs.primaryContainer else cs.surfaceContainerHigh)
+                        .clickable(onClick = onOpenApps)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        Icons.Rounded.Apps,
+                        contentDescription = null,
+                        tint = if (perAppEnabled) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                        modifier = Modifier.size(13.dp)
+                    )
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = perAppBadgeText,
+                        style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (perAppEnabled) cs.onPrimaryContainer else cs.onSurfaceVariant
+                    )
+                    Icon(
+                        Icons.Rounded.ChevronRight,
+                        contentDescription = "分应用代理",
+                        tint = if (perAppEnabled) cs.onPrimaryContainer else cs.onSurfaceVariant,
+                        modifier = Modifier.size(14.dp)
+                    )
+                }
             }
             Spacer(Modifier.height(10.dp))
             ExpressiveModeBar(
