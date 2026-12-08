@@ -28,8 +28,6 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.Public
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilledTonalIconButton
 import androidx.compose.material3.Icon
@@ -40,9 +38,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -54,7 +49,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.model.OutboundIpState
 import com.mihomo.tproxy.model.PlatformResult
-import com.mihomo.tproxy.model.maskIpAddress
 import com.mihomo.tproxy.vm.TestViewModel
 
 @Composable
@@ -62,7 +56,6 @@ fun TestScreen(vm: TestViewModel, onBack: () -> Unit) {
     val results by vm.platformsState.collectAsStateWithLifecycle()
     val ipState by vm.outboundIpState.collectAsStateWithLifecycle()
     val state by vm.coreState.collectAsStateWithLifecycle()
-    var maskIp by remember { mutableStateOf(false) }
     val okCount = results.count { it.state == "ok" }
     val ready = results.count { it.state == "ok" || it.state == "fail" }
     val testing = results.any { it.state == "testing" }
@@ -95,12 +88,10 @@ fun TestScreen(vm: TestViewModel, onBack: () -> Unit) {
 
         Spacer(Modifier.height(12.dp))
 
-        // Outbound IP & geo/ISP card with Bettbox-inspired privacy masking
+        // Outbound IP & geo/ISP card
         OutboundIpCard(
             ipState = ipState,
             coreRunning = state.coreRunning,
-            masked = maskIp,
-            onToggleMask = { maskIp = !maskIp },
             onRefresh = {
                 view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                 vm.checkOutboundIp()
@@ -190,8 +181,6 @@ fun TestScreen(vm: TestViewModel, onBack: () -> Unit) {
 internal fun OutboundIpCard(
     ipState: OutboundIpState,
     coreRunning: Boolean,
-    masked: Boolean,
-    onToggleMask: () -> Unit,
     onRefresh: () -> Unit,
     onCopyIp: (String) -> Unit
 ) {
@@ -233,7 +222,7 @@ internal fun OutboundIpCard(
                 modifier = Modifier
                     .weight(1f)
                     .then(
-                        if (ipState.ip.isNotBlank() && !masked) {
+                        if (ipState.ip.isNotBlank()) {
                             Modifier.clickable { onCopyIp(ipState.ip) }
                         } else {
                             Modifier
@@ -259,7 +248,6 @@ internal fun OutboundIpCard(
                         ipState.loading && ipState.ip.isBlank() -> "正在获取当前 IP…"
                         ipState.error.isNotBlank() -> ipState.error
                         ipState.ip.isBlank() -> "点击右侧刷新获取 IP"
-                        masked -> maskIpAddress(ipState.ip)
                         else -> ipState.ip
                     },
                     style = MaterialTheme.typography.titleMedium.copy(
@@ -277,16 +265,6 @@ internal fun OutboundIpCard(
                         color = cs.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-            if (ipState.ip.isNotBlank()) {
-                IconButton(onClick = onToggleMask, modifier = Modifier.size(34.dp)) {
-                    Icon(
-                        if (masked) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                        contentDescription = if (masked) "显示 IP" else "隐藏 IP",
-                        tint = cs.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp)
                     )
                 }
             }

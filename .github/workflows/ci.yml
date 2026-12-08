@@ -26,15 +26,26 @@ jobs:
 
       - uses: gradle/actions/setup-gradle@v4
 
-      - name: Version consistency
+      - name: Version & script consistency
         run: |
           GV=$(grep -oP 'versionName\s*=\s*"\K[^"]+' Android/app/build.gradle.kts)
-          MV=$(grep -oP '^version=v\K.*' module/module.prop)
+          MV=$(grep -oP '^version=v\K.*' module/module.prop | tr -d '\r')
+          GC=$(grep -oP 'versionCode\s*=\s*\K\d+' Android/app/build.gradle.kts)
+          MC=$(grep -oP '^versionCode=\K\d+' module/module.prop | tr -d '\r')
           if [ "$GV" != "$MV" ]; then
             echo "::error::Gradle versionName ($GV) != module.prop version ($MV)"
             exit 1
           fi
-          echo "version $GV"
+          if [ "$GC" != "$MC" ]; then
+            echo "::error::Gradle versionCode ($GC) != module.prop versionCode ($MC)"
+            exit 1
+          fi
+          if ! cmp -s module/ctl.sh Android/app/src/main/assets/ctl.sh; then
+            echo "::error::module/ctl.sh and Android/app/src/main/assets/ctl.sh have drifted"
+            exit 1
+          fi
+          sh -n module/ctl.sh module/customize.sh module/service.sh module/gen.sh
+          echo "version $GV (code $GC) · scripts ok"
 
       - name: Docs freshness
         run: bash scripts/check-docs.sh

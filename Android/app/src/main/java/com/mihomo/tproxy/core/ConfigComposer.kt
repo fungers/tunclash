@@ -61,28 +61,6 @@ object ConfigComposer {
         }
     }
 
-    /** The emoji a node name already starts with (handles regional-indicator flag pairs). */
-    fun leadingEmoji(name: String): String {
-        if (name.isEmpty()) return ""
-        val cp = name.codePointAt(0)
-        if (cp in 0x1F1E6..0x1F1FF && name.codePointCount(0, name.length) >= 2) {
-            val cp2 = name.codePointAt(Character.charCount(cp))
-            if (cp2 in 0x1F1E6..0x1F1FF) {
-                return name.substring(0, Character.charCount(cp) + Character.charCount(cp2))
-            }
-        }
-        return String(Character.toChars(cp))
-    }
-
-    fun flagOf(name: String): String {
-        if (name.isBlank()) return ""
-        val c = name[0]
-        // already decorated with an emoji / group marker
-        if (Character.isSurrogate(c)) return ""
-        if (name.startsWith("♻") || name.startsWith("⚖") || name.startsWith("🔯") || name.startsWith("🚀")) return ""
-        return regionOf(name)?.flag ?: "🌐"
-    }
-
     // ---------------------------------------------------------------- header
 
     /**
@@ -557,8 +535,8 @@ object ConfigComposer {
     fun compose(raw: String, s: ProxySettings): String {
         val text = ShareLinks.expand(raw)
         val isLinks = ShareLinks.looksLikeLinks(text)
-        val nodes = if (isLinks) nodesOf(text) else nodesOf(text)
-        if (isLinks) return buildConfig(dedupe(nodes), s)
+        val nodes = nodesOf(text)
+        if (isLinks) return buildConfig(nodes, s)
         if (!Yaml.hasProxies(text) && nodes.isEmpty()) {
             // Provider-only configs still need the same managed rule pipeline. Keeping
             // the original nodes/providers does not make custom or ad rules optional.
@@ -610,9 +588,6 @@ object ConfigComposer {
             .flatMap { nodesOf(ShareLinks.expand(it)) }
             .filterNot { isJunkNode(it.name) }
             .filterNot { node -> keys.any { node.name.contains(it, ignoreCase = true) } }
-        return buildConfig(dedupe(all), s)
+        return buildConfig(all, s)
     }
-
-    /** Extract just the display names, used for "整合前" previews. */
-    fun nodeNames(raw: String): List<String> = nodesOf(ShareLinks.expand(raw)).map { it.name }
 }

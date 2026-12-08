@@ -5,7 +5,6 @@ import android.content.ClipboardManager
 import android.content.Context
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,13 +14,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Refresh
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -43,7 +40,6 @@ import com.mihomo.tproxy.vm.SettingsViewModel
  * Read-only runtime diagnostics: the facts worth knowing when the proxy "looks running but
  * nothing works" (bound interface, leftover policy rules, foreign TUN devices, log size).
  */
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DiagnosticsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
     val diag by vm.diagnosticsState.collectAsStateWithLifecycle()
@@ -78,7 +74,7 @@ fun DiagnosticsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
             IconButton(onClick = {
                 vm.exportDiagnostics { report ->
                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                    cm?.setPrimaryClip(ClipData.newPlainText("TunClash 诊断", report))
+                    cm?.setPrimaryClip(ClipData.newPlainText("FhClash 诊断", report))
                     vm.emitMessage("诊断报告已复制")
                 }
             }) {
@@ -153,7 +149,7 @@ fun DiagnosticsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
                         TextButton(onClick = {
                             vm.exportDiagnostics { report ->
                                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                                cm?.setPrimaryClip(ClipData.newPlainText("TunClash 诊断", report))
+                                cm?.setPrimaryClip(ClipData.newPlainText("FhClash 诊断", report))
                                 vm.emitMessage("诊断报告已复制")
                             }
                         }) {

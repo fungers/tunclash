@@ -44,7 +44,7 @@ class QuickTileService : TileService() {
             withContext(Dispatchers.Main) {
                 qsTile?.let { tile ->
                     tile.state = if (running && !paused) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE
-                    tile.label = "TunClash"
+                    tile.label = "FhClash"
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                         tile.subtitle = when {
                             !running -> "已关闭"

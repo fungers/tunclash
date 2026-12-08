@@ -2,23 +2,15 @@ package com.mihomo.tproxy.ui
 
 import android.graphics.Matrix
 import android.view.HapticFeedbackConstants
-import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
-import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
-import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -30,7 +22,6 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -50,12 +41,9 @@ import androidx.compose.material.icons.rounded.Language
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Movie
 import androidx.compose.material.icons.rounded.MusicNote
-import androidx.compose.material.icons.rounded.Pause
 import androidx.compose.material.icons.rounded.PhotoCamera
 import androidx.compose.material.icons.rounded.PlayArrow
-import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.Public
-import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Tag
 import androidx.compose.material.icons.rounded.TravelExplore
 import androidx.compose.material3.Icon
@@ -72,10 +60,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.Shape
@@ -89,17 +75,13 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.graphics.shapes.CornerRounding
 import androidx.graphics.shapes.Morph
 import androidx.graphics.shapes.RoundedPolygon
 import androidx.graphics.shapes.circle
 import androidx.graphics.shapes.pill
-import androidx.graphics.shapes.rectangle
 import androidx.graphics.shapes.star
 import androidx.graphics.shapes.toPath
 import com.mihomo.tproxy.model.CoreUiState
@@ -121,236 +103,6 @@ fun Modifier.expressivePressScale(
     graphicsLayer {
         scaleX = scale
         scaleY = scale
-    }
-}
-
-/**
- * Compose [Shape] driven by `androidx.graphics.shapes.Morph` normalized to the composable bounds.
- */
-class MorphPolygonShape(
-    private val morph: Morph,
-    private val progress: Float,
-    private val rotationDegrees: Float = 0f
-) : Shape {
-    private val matrix = Matrix()
-    private val androidPath = android.graphics.Path()
-
-    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
-        androidPath.reset()
-        morph.toPath(progress.coerceIn(0f, 1f), androidPath)
-        // RoundedPolygon.normalized() maps coordinates into [0..1] x [0..1] centered at (0.5, 0.5).
-        matrix.reset()
-        matrix.postRotate(rotationDegrees, 0.5f, 0.5f)
-        val dim = size.minDimension
-        matrix.postScale(dim, dim)
-        matrix.postTranslate((size.width - dim) / 2f, (size.height - dim) / 2f)
-        androidPath.transform(matrix)
-        return Outline.Generic(androidPath.asComposePath())
-    }
-}
-
-private enum class HeroVisualState { OFF, CONNECTED, PAUSED, BUSY }
-
-/**
- * Signature Material 3 Expressive morphing hero connection control.
- *
- * Smoothly morphs geometry using `androidx.graphics.shapes`:
- * - Idle: soft squircle
- * - Connected: 10-sided expressive cookie seal with subtle breath
- * - Paused: calm 8-sided soft badge in tertiary container
- * - Busy: rotating 6-lobe soft burst
- */
-@Composable
-fun ExpressivePowerButton(
-    connected: Boolean,
-    paused: Boolean,
-    busy: Boolean,
-    diameter: Dp = 152.dp,
-    onClick: () -> Unit
-) {
-    val visual = when {
-        busy -> HeroVisualState.BUSY
-        connected -> HeroVisualState.CONNECTED
-        paused -> HeroVisualState.PAUSED
-        else -> HeroVisualState.OFF
-    }
-
-    val idlePoly = remember {
-        RoundedPolygon.rectangle(
-            width = 1.92f,
-            height = 1.92f,
-            rounding = CornerRounding(radius = 0.42f, smoothing = 0.7f)
-        ).normalized()
-    }
-    val connectedPoly = remember {
-        RoundedPolygon.star(
-            numVerticesPerRadius = 10,
-            radius = 1f,
-            innerRadius = 0.87f,
-            rounding = CornerRounding(radius = 0.28f, smoothing = 0.6f),
-            innerRounding = CornerRounding(radius = 0.28f, smoothing = 0.6f)
-        ).normalized()
-    }
-    val pausedPoly = remember {
-        RoundedPolygon.star(
-            numVerticesPerRadius = 8,
-            radius = 1f,
-            innerRadius = 0.90f,
-            rounding = CornerRounding(radius = 0.34f, smoothing = 0.7f),
-            innerRounding = CornerRounding(radius = 0.34f, smoothing = 0.7f)
-        ).normalized()
-    }
-    val busyPoly = remember {
-        RoundedPolygon.star(
-            numVerticesPerRadius = 6,
-            radius = 1f,
-            innerRadius = 0.80f,
-            rounding = CornerRounding(radius = 0.32f, smoothing = 0.6f),
-            innerRounding = CornerRounding(radius = 0.32f, smoothing = 0.6f)
-        ).normalized()
-    }
-
-    val activeMorph = remember(visual) {
-        when (visual) {
-            HeroVisualState.CONNECTED -> Morph(idlePoly, connectedPoly)
-            HeroVisualState.PAUSED -> Morph(idlePoly, pausedPoly)
-            HeroVisualState.BUSY -> Morph(idlePoly, busyPoly)
-            HeroVisualState.OFF -> Morph(idlePoly, connectedPoly)
-        }
-    }
-
-    val morphProgress by animateFloatAsState(
-        targetValue = if (visual == HeroVisualState.OFF) 0f else 1f,
-        animationSpec = spring(dampingRatio = 0.56f, stiffness = 240f),
-        label = "heroMorph"
-    )
-
-    val containerColor by animateColorAsState(
-        targetValue = when (visual) {
-            HeroVisualState.CONNECTED -> MaterialTheme.colorScheme.primaryContainer
-            HeroVisualState.PAUSED -> MaterialTheme.colorScheme.tertiaryContainer
-            HeroVisualState.BUSY -> MaterialTheme.colorScheme.secondaryContainer
-            HeroVisualState.OFF -> MaterialTheme.colorScheme.surfaceContainerHigh
-        },
-        animationSpec = ExpressiveMotion.defaultEffects(),
-        label = "heroBg"
-    )
-    val contentColor by animateColorAsState(
-        targetValue = when (visual) {
-            HeroVisualState.CONNECTED -> MaterialTheme.colorScheme.onPrimaryContainer
-            HeroVisualState.PAUSED -> MaterialTheme.colorScheme.onTertiaryContainer
-            HeroVisualState.BUSY -> MaterialTheme.colorScheme.onSecondaryContainer
-            HeroVisualState.OFF -> MaterialTheme.colorScheme.onSurfaceVariant
-        },
-        animationSpec = ExpressiveMotion.defaultEffects(),
-        label = "heroFg"
-    )
-
-    var rotation = 0f
-    var breath = 1f
-    if (visual == HeroVisualState.CONNECTED || visual == HeroVisualState.BUSY) {
-        val infinite = rememberInfiniteTransition(label = "heroAlive")
-        rotation = infinite.animateFloat(
-            initialValue = 0f,
-            targetValue = 360f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(if (visual == HeroVisualState.BUSY) 5500 else 36000, easing = LinearEasing),
-                repeatMode = RepeatMode.Restart
-            ),
-            label = "heroRot"
-        ).value
-        breath = infinite.animateFloat(
-            initialValue = 0.985f,
-            targetValue = 1.018f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(2200),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "heroBreath"
-        ).value
-    }
-
-    val interaction = remember { MutableInteractionSource() }
-    val view = LocalView.current
-    val shape = remember(activeMorph, morphProgress, rotation) {
-        MorphPolygonShape(activeMorph, morphProgress, rotation)
-    }
-
-    Box(
-        modifier = Modifier
-            .size(diameter)
-            .expressivePressScale(interaction, pressedScale = 0.92f)
-            .graphicsLayer {
-                scaleX = breath
-                scaleY = breath
-            }
-            .clip(shape)
-            .background(containerColor)
-            .clickable(
-                interactionSource = interaction,
-                indication = ripple(color = contentColor),
-                enabled = !busy,
-                onClick = {
-                    view.performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
-                    onClick()
-                }
-            ),
-        contentAlignment = Alignment.Center
-    ) {
-        AnimatedContent(
-            targetState = visual,
-            transitionSpec = {
-                (scaleIn(spring(dampingRatio = 0.65f, stiffness = Spring.StiffnessMedium)) + fadeIn(tween(180)))
-                    .togetherWith(scaleOut(tween(120)) + fadeOut(tween(120)))
-            },
-            label = "heroIcon"
-        ) { state ->
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                when (state) {
-                    HeroVisualState.BUSY -> {
-                        ExpressiveLoadingIndicator(
-                            modifier = Modifier.size(38.dp),
-                            color = contentColor
-                        )
-                    }
-                    HeroVisualState.CONNECTED -> {
-                        Icon(
-                            Icons.Rounded.Shield,
-                            contentDescription = "已连接",
-                            tint = contentColor,
-                            modifier = Modifier.size(40.dp)
-                        )
-                    }
-                    HeroVisualState.PAUSED -> {
-                        Icon(
-                            Icons.Rounded.Pause,
-                            contentDescription = "已暂停",
-                            tint = contentColor,
-                            modifier = Modifier.size(40.dp)
-                        )
-                    }
-                    HeroVisualState.OFF -> {
-                        Icon(
-                            Icons.Rounded.PowerSettingsNew,
-                            contentDescription = "开启代理",
-                            tint = contentColor,
-                            modifier = Modifier.size(40.dp)
-                        )
-                    }
-                }
-                Spacer(Modifier.height(6.dp))
-                Text(
-                    text = when (state) {
-                        HeroVisualState.BUSY -> "处理中"
-                        HeroVisualState.CONNECTED -> "已连接"
-                        HeroVisualState.PAUSED -> "已暂停"
-                        HeroVisualState.OFF -> "点击开启"
-                    },
-                    color = contentColor,
-                    style = MaterialTheme.typography.labelLarge
-                )
-            }
-        }
     }
 }
 

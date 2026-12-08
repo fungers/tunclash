@@ -55,7 +55,6 @@ class HomeViewModel(
     fun speedTestAll() = coreRepo.speedTestAll()
     fun cancelSpeedTest() = coreRepo.cancelSpeedTest()
     fun applySettings(s: ProxySettings) = coreRepo.applySettings(s)
-    fun stopCore() = coreRepo.stopCore()
     fun retryRoot() = coreRepo.retryRoot()
     fun resetTrafficTotals() = coreRepo.resetTrafficTotals()
     fun dismissNetworkEvent() = coreRepo.dismissNetworkEvent()
@@ -208,10 +207,6 @@ class SettingsViewModel(
         settingsRepo.updateSettings(settingsRepo.settings.value.copy(themeMode = mode))
     }
 
-    fun setDynamicColor(enabled: Boolean) {
-        settingsRepo.updateSettings(settingsRepo.settings.value.copy(dynamicColor = enabled))
-    }
-
     fun setSkipTlsVerify(enabled: Boolean) {
         settingsRepo.updateSettings(settingsRepo.settings.value.copy(skipTlsVerify = enabled))
         coreRepo.emitMessage(if (enabled) "已开启：订阅下载将跳过证书校验" else "已恢复订阅证书校验")
@@ -289,8 +284,7 @@ class TestViewModel(private val coreRepo: CoreRepository) : ViewModel() {
 }
 
 /**
- * Pending persistence boundary for DOMAIN-SUFFIX actions. CoreRepository should replace this
- * process-local store with settings + ConfigComposer + validated reload integration.
+ * Manages active connections filtering, inspection, per-app routing, and persisted DOMAIN-SUFFIX rules.
  */
 class ConnectionsViewModel(
     private val coreRepo: CoreRepository,

@@ -120,7 +120,7 @@ fun LogsScreen(vm: LogsViewModel, onBack: () -> Unit) {
             }
             FilledTonalIconButton(onClick = {
                 scope.launch {
-                    val clip = ClipData.newPlainText("TunClash Logs", lines.joinToString("\n"))
+                    val clip = ClipData.newPlainText("FhClash Logs", lines.joinToString("\n"))
                     clipboard.setClipEntry(ClipEntry(clip))
                 }
             }) {

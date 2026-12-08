@@ -85,9 +85,9 @@ jobs:
       - name: Package artifacts
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
-          cp "$APK" "TunClash-${TAG}.apk"
-          (cd module && zip -qr "../TunClash-Module-${TAG}.zip" .)
-          sha256sum "TunClash-${TAG}.apk" "TunClash-Module-${TAG}.zip" > "TunClash-${TAG}.sha256"
+          cp "$APK" "FhClash-${TAG}.apk"
+          (cd module && zip -qr "../FhClash-Module-${TAG}.zip" .)
+          sha256sum "FhClash-${TAG}.apk" "FhClash-Module-${TAG}.zip" > "FhClash-${TAG}.sha256"
           python3 - "$TAG" <<'PY'
           import json, os, re, sys
           tag = sys.argv[1]
@@ -97,17 +97,18 @@ jobs:
           data = {
               "version": tag,
               "versionCode": vc,
-              "zipUrl": f"https://github.com/{repo}/releases/download/{tag}/TunClash-Module-{tag}.zip",
+              "zipUrl": f"https://github.com/{repo}/releases/download/{tag}/FhClash-Module-{tag}.zip",
               "changelog": f"https://raw.githubusercontent.com/{repo}/main/CHANGELOG.md",
           }
           json.dump(data, open("update.json", "w"), ensure_ascii=False, indent=2)
           PY
-          ls -lh TunClash-* update.json
+          ls -lh FhClash-* update.json
 
       - name: Extract release notes
         run: |
           TAG="${GITHUB_REF_NAME}"
           awk -v tag="$TAG" '
+            { sub(/\r$/, "") }
             $0 ~ "^## " tag "$" {f=1; next}
             f && /^## / {exit}
             f {print}
@@ -121,7 +122,7 @@ jobs:
         with:
           body_path: release-notes.md
           files: |
-            TunClash-*.apk
-            TunClash-Module-*.zip
-            TunClash-*.sha256
+            FhClash-*.apk
+            FhClash-Module-*.zip
+            FhClash-*.sha256
             update.json

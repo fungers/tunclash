@@ -44,7 +44,6 @@ import com.mihomo.tproxy.model.TrafficSample
 import com.mihomo.tproxy.model.TrafficUiState
 import com.mihomo.tproxy.ui.DelayBadge
 import com.mihomo.tproxy.ui.ExpressiveModeBar
-import com.mihomo.tproxy.ui.ExpressivePowerButton
 import com.mihomo.tproxy.ui.RegionAvatar
 import com.mihomo.tproxy.ui.StatusPill
 import com.mihomo.tproxy.ui.TrafficSparklineCard
@@ -70,19 +69,13 @@ class ExpressiveUiTest {
 
     @Test
     fun expressiveHeroModeBarAndSparklineRenderAndHandleClicks() {
-        var clickedPower = 0
         var selectedMode = "rule"
         var selectedTab = 0
 
         rule.setContent {
             TunClashTheme(darkTheme = true, dynamicColor = false) {
                 Column {
-                    ExpressivePowerButton(
-                        connected = true,
-                        paused = false,
-                        busy = false,
-                        onClick = { clickedPower++ }
-                    )
+                    StatusPill(CoreUiState(ready = true, rootOk = true, coreRunning = true, mode = "rule"))
                     ExpressiveModeBar(
                         selectedMode = selectedMode,
                         paused = false,
@@ -107,8 +100,7 @@ class ExpressiveUiTest {
             }
         }
 
-        rule.onNodeWithText("已连接").assertIsDisplayed().performClick()
-        assertEquals(1, clickedPower)
+        rule.onNodeWithText("运行中").assertIsDisplayed()
 
         rule.onNodeWithText("直连").assertIsDisplayed().performClick()
         assertEquals("direct", selectedMode)
@@ -123,12 +115,7 @@ class ExpressiveUiTest {
     fun lightThemePausedStateRendersCleanly() {
         rule.setContent {
             TunClashTheme(darkTheme = false, dynamicColor = false) {
-                ExpressivePowerButton(
-                    connected = false,
-                    paused = true,
-                    busy = false,
-                    onClick = {}
-                )
+                StatusPill(CoreUiState(ready = true, rootOk = true, coreRunning = true, paused = true, mode = "direct"))
             }
         }
         rule.onNodeWithText("已暂停").assertIsDisplayed()
@@ -265,7 +252,7 @@ class ExpressiveUiTest {
                     ) {
                         Spacer(Modifier.height(10.dp))
                         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("TunClash", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface, modifier = Modifier.weight(1f))
+                            Text("FhClash", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface, modifier = Modifier.weight(1f))
                             StatusPill(CoreUiState(ready = true, rootOk = true, coreRunning = true, mode = "rule"))
                             Spacer(Modifier.width(8.dp))
                             FilledTonalIconButton(onClick = {}, modifier = Modifier.size(40.dp)) {
@@ -278,8 +265,6 @@ class ExpressiveUiTest {
                                 Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
                                 horizontalAlignment = Alignment.CenterHorizontally
                             ) {
-                                ExpressivePowerButton(connected = true, paused = false, busy = false, diameter = 124.dp, onClick = {})
-                                Spacer(Modifier.height(10.dp))
                                 Text("智能分流接管中", style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
                                 Spacer(Modifier.height(2.dp))
                                 Text("运行时长 01:24:08 · mihomo v1.19.34", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)

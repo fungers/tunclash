@@ -32,9 +32,7 @@ data class StatusColors(
     val onWarnContainer: Color,
     val danger: Color,
     val dangerContainer: Color,
-    val onDangerContainer: Color,
-    val upload: Color,
-    val download: Color
+    val onDangerContainer: Color
 )
 
 private val DarkStatusColors = StatusColors(
@@ -46,9 +44,7 @@ private val DarkStatusColors = StatusColors(
     onWarnContainer = Color(0xFFFDE68A),
     danger = Color(0xFFF87171),
     dangerContainer = Color(0xFF451A1A),
-    onDangerContainer = Color(0xFFFECACA),
-    upload = Color(0xFF60A5FA),
-    download = Color(0xFF34D399)
+    onDangerContainer = Color(0xFFFECACA)
 )
 
 private val LightStatusColors = StatusColors(
@@ -60,9 +56,7 @@ private val LightStatusColors = StatusColors(
     onWarnContainer = Color(0xFF78350F),
     danger = Color(0xFFDC2626),
     dangerContainer = Color(0xFFFEE2E2),
-    onDangerContainer = Color(0xFF7F1D1D),
-    upload = Color(0xFF3568F0),
-    download = Color(0xFF059669)
+    onDangerContainer = Color(0xFF7F1D1D)
 )
 
 val LocalStatusColors = staticCompositionLocalOf { DarkStatusColors }
@@ -227,10 +221,8 @@ val ExpressiveShapes = Shapes(
 object ExpressiveMotion {
     fun <T> fastSpatial(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.6f, stiffness = 800f)
     fun <T> defaultSpatial(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.8f, stiffness = 380f)
-    fun <T> slowSpatial(): FiniteAnimationSpec<T> = spring(dampingRatio = 0.8f, stiffness = 200f)
     fun <T> fastEffects(): FiniteAnimationSpec<T> = spring(dampingRatio = 1.0f, stiffness = 3800f)
     fun <T> defaultEffects(): FiniteAnimationSpec<T> = spring(dampingRatio = 1.0f, stiffness = 1600f)
-    fun <T> slowEffects(): FiniteAnimationSpec<T> = spring(dampingRatio = 1.0f, stiffness = 800f)
 }
 
 @Composable

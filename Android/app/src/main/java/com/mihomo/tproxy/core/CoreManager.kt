@@ -77,7 +77,7 @@ class CoreManager(private val ctx: Context) {
         pushAssetRaw("geosite.dat", "$DIR/data/geosite.dat", 0b110100100)
         onStep("写入控制脚本")
         syncControlScript()
-        if (!File(LOG).exists()) RootShell.exec("touch $LOG")
+        RootShell.exec("touch $LOG")
         val version = binaryVersion() ?: bundledVersion()
         RootShell.exec("printf '%s' '" + version + "' > $DIR/.version")
         onStep("完成")
@@ -105,14 +105,10 @@ class CoreManager(private val ctx: Context) {
     fun createUpdateStagingFile(): File = File(stage, "core.download.gz")
 
     /**
-     * Replaces the core from a downloaded .gz asset. The candidate is executed
-     * from a staging path before the atomic rename, so validation and I/O
-     * failures leave the installed core untouched.
+     * Replaces the core from a downloaded .gz file via streaming (avoids loading the full
+     * archive into heap). The candidate is executed from a staging path before atomic rename,
+     * so validation and I/O failures leave the installed core untouched.
      */
-    fun installBinaryGz(gz: ByteArray, version: String): Boolean =
-        installBinaryGzStream(gz.inputStream(), version)
-
-    /** Streaming variant of [installBinaryGz] that avoids loading the full .gz into heap. */
     fun installBinaryGzFile(gzFile: File, version: String): Boolean = runCatching {
         gzFile.inputStream().use { installBinaryGzStream(it, version) }
     }.getOrDefault(false)
@@ -253,8 +249,6 @@ class CoreManager(private val ctx: Context) {
 
     fun status(): Boolean = RootShell.exec("sh $CTL status", 10).out.contains("running")
 
-    fun corePid(): String = RootShell.exec("cat $DIR/run/core.pid 2>/dev/null", 8).out.trim()
-
     /**
      * Real wall-clock start timestamp (ms) of the currently running Mihomo process,
      * derived from `core.pid`'s mtime so uptime survives app restarts.
@@ -263,11 +257,6 @@ class CoreManager(private val ctx: Context) {
         val sec = RootShell.exec("stat -c %Y $DIR/run/core.pid 2>/dev/null", 8).out.trim().toLongOrNull()
         return if (sec != null && sec > 1_000_000_000L) sec * 1000L else 0L
     }
-
-    fun tailLog(lines: Int = 200): String =
-        RootShell.exec("tail -n " + lines + " $LOG 2>/dev/null", 10).out
-
-    fun clearLog() { RootShell.exec(": > $LOG") }
 
     /** Syncs the background handoff notification toggle with root-side `ctl.sh netwatch`. */
     fun syncNotifyFlag(enabled: Boolean) {
@@ -370,10 +359,6 @@ class CoreManager(private val ctx: Context) {
     fun cleanupStaleRouting(): Boolean {
         if (status()) return false
         return RootShell.exec("sh $CTL cleanup", 15).ok
-    }
-
-    fun uninstallCore() {
-        RootShell.exec("sh $CTL stop 2>/dev/null; rm -rf $DIR; rm -f $BOOT_SCRIPT")
     }
 
     // ---------- privileged file push ----------

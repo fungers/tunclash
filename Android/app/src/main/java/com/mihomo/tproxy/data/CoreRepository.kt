@@ -534,13 +534,6 @@ class CoreRepository(
         return api.setInterfaceName(uplink)
     }
 
-    fun refreshAll() {
-        scope.launch {
-            refreshStatus()
-            refreshProxies()
-        }
-    }
-
     private fun resolveUids(packages: Set<String>): Set<Int> =
         AppInventory.resolveUids(app, packages)
 
@@ -1108,10 +1101,6 @@ class CoreRepository(
         scope.launch { launchSpeedTest(groupName, autoSelectBest) }
     }
 
-    /**
-     * Collects the facts that actually matter when the proxy "looks running but nothing works":
-     * bound interface vs Android's uplink, leftover policy rules, foreign TUN devices, log size.
-     */
     /** Persist a custom rule and atomically validate/reload the composed config. */
     fun settingsSnapshot(): com.mihomo.tproxy.model.ProxySettings = settingsRepo.settings.value
 
@@ -1132,12 +1121,16 @@ class CoreRepository(
         val s = settingsRepo.settings.value
         val line = rule.storageLine
         val next = s.copy(
-            customRulesTop = s.customRulesTop.lineSequence().filter { it.isNotBlank() && it != line }.joinToString("\n"),
-            customRulesBottom = s.customRulesBottom.lineSequence().filter { it.isNotBlank() && it != line }.joinToString("\n")
+            customRulesTop = s.customRulesTop.lineSequence().filter { it.isNotBlank() && it != line }.toList().joinToString("\n"),
+            customRulesBottom = s.customRulesBottom.lineSequence().filter { it.isNotBlank() && it != line }.toList().joinToString("\n")
         )
         applySettings(next, onComplete)
     }
 
+    /**
+     * Collects the facts that actually matter when the proxy "looks running but nothing works":
+     * bound interface vs Android's uplink, leftover policy rules, foreign TUN devices, log size.
+     */
     fun refreshDiagnostics() {
         scope.launch {
             _diagnosticsState.update { it.copy(loading = true) }
@@ -1182,7 +1175,7 @@ class CoreRepository(
     fun exportDiagnosticsReport(onReady: (String) -> Unit) {
         val s = _diagnosticsState.value
         val text = buildString {
-            appendLine("TunClash 诊断报告")
+            appendLine("FhClash 诊断报告")
             appendLine("生成时间: " + SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date()))
             s.rows.forEach { (k, v) -> appendLine("$k: $v") }
         }
@@ -1515,7 +1508,7 @@ class CoreRepository(
         c.connectTimeout = 5000
         c.readTimeout = 6000
         c.useCaches = false
-        c.setRequestProperty("User-Agent", "TunClash/${BuildConfig.VERSION_NAME}")
+        c.setRequestProperty("User-Agent", "FhClash/${BuildConfig.VERSION_NAME}")
         c.setRequestProperty("Accept", "application/json")
         // Force a fresh socket instead of reusing HttpURLConnection's keep-alive pool,
         // which otherwise stays pinned to the previously selected proxy node.

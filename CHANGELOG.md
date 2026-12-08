@@ -1,5 +1,16 @@
 # Changelog
 
+## v1.7.4
+
+**保守稳妥瘦身优化：清理死代码、统一 FhClash 命名与加固运行时脚本**
+
+- **统一 FhClash 品牌细节**：修复下拉快捷磁贴仍显示旧名 `TunClash` 的问题；统一诊断报告、剪贴板标签、User-Agent、模块通知、WebUI 标题及 GitHub Release 安装包文件名（`FhClash-vX.Y.Z.apk` / `FhClash-Module-vX.Y.Z.zip`）；同步冷启动底色为深炭黑 `#111318`，并移除平台检测页残留的隐藏 IP 小眼睛按钮
+- **清理零调用死代码与无关旧文件**：移除已下岗的老版首页圆环按钮（约 250 行）、动态取色残留方法、十余处零调用辅助函数/未用资源（`colors.xml`）、`ShareLinks`/`ConfigComposer` 里的无操作冗余分支，以及已失效脚本与 `v1.0`～`v1.3` 历史草稿文档
+- **加固 `ctl.sh` 与 CI 校验**：
+  - `start()` 增加异常退出解锁 `trap` 并在超时退出前清理孤儿进程；`stop_netwatch()` 校验 `/proc/$PID/cmdline` 防止 PID 复用误杀；`default_uplink_iface()` 命中最高优先级规则后立即 `break`
+  - 精简 `cleanup_ipv6()` 中远古硬编码 UID 规则，未开热点时跳过无谓规则扫描以降低后台开销
+  - CI 自动校验 `versionCode`、`module/ctl.sh` 与 `assets/ctl.sh` 一致性及 shell 语法
+
 ## v1.7.3
 
 **切节点/切模式秒生效、分应用智能排序 & 重载防卡顿**

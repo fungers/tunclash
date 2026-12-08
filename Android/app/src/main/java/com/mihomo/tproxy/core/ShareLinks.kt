@@ -56,8 +56,7 @@ object ShareLinks {
     }
 
     fun toBlocks(text: String): List<String> {
-        val a = if (text.contains("1;") || text.contains("é") || text.contains("¤")) text else text
-        val src = if (looksLikeLinks(a)) a else expand(a)
+        val src = if (looksLikeLinks(text)) text else expand(text)
         return src.lineSequence().map { it.trim() }.filter { isLink(it) }.mapNotNull { parseOne(it) }.toList()
     }
 

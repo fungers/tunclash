@@ -3,20 +3,20 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>TunClash</title>
+<title>FhClash</title>
 <style>
   :root{
     --bg:#111412; --bg2:#181c1a; --card:#1e2320; --card2:#272d29;
     --line:rgba(255,255,255,.07); --text:#e1e3e0; --dim:#bec9c4; --faint:#88938e;
     --blue:#7fd9c4; --cyan:#e5c48d; --ok:#6dd58c; --warn:#e8b95b; --red:#ff8a80;
-    --glass:rgba(30,35,32,.92); --pill:#0a5143; --pillLine:rgba(127,217,196,.28);
+    --glass:rgba(30,35,32,.92); --pill:#0a5143;
     --onPill:#a0f6e0; --shadow:0 12px 28px rgba(0,0,0,.35);
   }
   html[data-theme="light"]{
     --bg:#f7faf7; --bg2:#f0f4f0; --card:#eef3ee; --card2:#e4ebe5;
     --line:rgba(24,29,27,.08); --text:#181d1b; --dim:#3f4945; --faint:#6f7975;
     --blue:#136a58; --cyan:#755a2a; --ok:#146c2e; --warn:#8c5a00; --red:#b3261e;
-    --glass:rgba(233,239,234,.94); --pill:#a6f2dc; --pillLine:rgba(19,106,88,.24);
+    --glass:rgba(233,239,234,.94); --pill:#a6f2dc;
     --onPill:#002019; --shadow:0 10px 24px rgba(16,24,20,.10);
   }
   *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
@@ -83,7 +83,6 @@
   .nav .tab{position:relative;flex:1 1 0;min-width:0;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;color:var(--faint);font-size:10.5px;font-weight:600;z-index:1;transition:color .24s ease}
   .nav .tab.on{color:var(--onPill)}
   .nav svg{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:1.9;stroke-linecap:round;stroke-linejoin:round}
-  .fade{display:none}
   .toast{position:fixed;left:50%;bottom:88px;transform:translateX(-50%) translateY(14px);background:var(--text);
     color:var(--bg);padding:9px 16px;border-radius:999px;font-size:12px;font-weight:600;opacity:0;transition:.22s;max-width:86vw;z-index:9;box-shadow:var(--shadow)}
   .toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
@@ -92,11 +91,11 @@
 <body>
 <div class="app">
   <div class="row head">
-    <div class="grow"><h1>TUNCLASH</h1><div class="muted" style="margin-top:3px" id="headSub">模块 · WebUI</div></div>
+    <div class="grow"><h1>FHCLASH</h1><div class="muted" style="margin-top:3px" id="headSub">模块 · WebUI</div></div>
     <span class="pill" id="pill" style="color:var(--faint)"><i class="dot"></i><span id="pillText">检测中</span></span>
     <button class="iconbtn" id="themeBtn" onclick="toggleTheme()">☾</button>
   </div>
-  <div id="appNotice" class="card" style="display:none;margin:10px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;color:var(--muted);font-size:12px;line-height:1.5"></div>
+  <div id="appNotice" class="card" style="display:none;margin:10px 0 0;padding:10px 12px;border:1px solid var(--line);border-radius:12px;color:var(--faint);font-size:12px;line-height:1.5"></div>
   <div id="view"></div>
 </div>
 <nav class="nav">
@@ -106,7 +105,6 @@
   <div class="tab" onclick="tab('subs')"><svg viewBox="0 0 24 24"><path d="M7 17a4 4 0 0 1 .6-8 5.5 5.5 0 0 1 10.5 1.6A3.6 3.6 0 0 1 17.5 18H7z"/></svg><span>订阅</span></div>
   <div class="tab" onclick="tab('logs')"><svg viewBox="0 0 24 24"><path d="m5 7 4 5-4 5M12 17h7"/></svg><span>日志</span></div>
 </nav>
-<div class="fade"></div>
 <div class="toast" id="toast"></div>
 <script>
 const DIR="/data/adb/mihomo_tproxy", API="http://127.0.0.1:9090";
@@ -141,8 +139,8 @@ async function checkAppNotice(){
     const app=await sh("pm path com.mihomo.tproxy 2>/dev/null");
     const managed=await sh("test -f "+DIR+"/run/app-managed && echo 1");
     let msg="";
-    if(managed)msg="当前配置由 TunClash App 托管，这里重新生成会覆盖 App 写入的分流规则与自定义规则；已自动备份为 config.yaml.app.bak。";
-    else if(app)msg="检测到已安装 TunClash App：两边共用同一份运行时与配置，建议只在一处修改，避免互相覆盖。";
+    if(managed)msg="当前配置由 FhClash App 托管，这里重新生成会覆盖 App 写入的分流规则与自定义规则；已自动备份为 config.yaml.app.bak。";
+    else if(app)msg="检测到已安装 FhClash App：两边共用同一份运行时与配置，建议只在一处修改，避免互相覆盖。";
     box.textContent=msg;
     box.style.display=msg?"block":"none";
   }catch(e){}

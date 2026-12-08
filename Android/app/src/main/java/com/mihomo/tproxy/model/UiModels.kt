@@ -258,7 +258,6 @@ internal fun parseConnectionsSnapshot(json: JSONObject, fallbackMemoryBytes: Lon
     if (arr != null) {
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i) ?: continue
-            val meta = o.optJSONObject("metadata")
             val conn = runCatching { ActiveConnection.fromJson(o) }.getOrNull() ?: continue
             when (conn.network) {
                 "tcp" -> tcp++

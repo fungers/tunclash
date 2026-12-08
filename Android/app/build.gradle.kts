@@ -21,12 +21,13 @@ android {
         applicationId = "com.mihomo.tproxy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 31
-        versionName = "1.7.3"
+        versionCode = 32
+        versionName = "1.7.4"
     }
 
     buildFeatures {
         buildConfig = true
+        compose = true
     }
 
     signingConfigs {
@@ -52,7 +53,6 @@ android {
         }
         debug {
             isMinifyEnabled = false
-            applicationIdSuffix = ""
         }
     }
     compileOptions {
@@ -60,7 +60,6 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
     kotlinOptions { jvmTarget = "17" }
-    buildFeatures { compose = true }
     testOptions {
         unitTests {
             isIncludeAndroidResources = true

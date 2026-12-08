@@ -296,11 +296,6 @@ object AppInventory {
         if (users.isNotEmpty() && RootShell.hasRoot()) {
             val launcherApps = ctx.getSystemService(Context.LAUNCHER_APPS_SERVICE) as? LauncherApps
             val userManager = ctx.getSystemService(Context.USER_SERVICE) as? UserManager
-            val handlesByUserId = runCatching {
-                userManager?.userProfiles.orEmpty().associateBy { handle ->
-                    handle.hashCode() // fallback key; overridden below if UserManager serial matches
-                }
-            }.getOrDefault(emptyMap())
             // Map visible UserHandle -> userId reliably via toString() ("UserHandle{10}")
             val handleMap = runCatching {
                 val m = HashMap<Int, UserHandle>()
@@ -310,8 +305,6 @@ object AppInventory {
                 }
                 m
             }.getOrDefault(emptyMap())
-            @Suppress("UNUSED_VARIABLE")
-            val unused = handlesByUserId
 
             for (u in users) {
                 val allRes = RootShell.exec("pm list packages -U --user ${u.userId} 2>/dev/null", 10)
