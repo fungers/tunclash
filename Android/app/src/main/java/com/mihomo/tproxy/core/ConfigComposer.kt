@@ -142,7 +142,13 @@ object ConfigComposer {
         b.append("    QUIC:\n      ports: [443, 8443]\n")
         b.append("tun:\n")
         b.append("  enable: true\n")
-        b.append("  stack: ").append(s.tunStack).append("\n")
+        // On Android, sing-tun's `include-uid` rule emits `uidrange 0-<min-1> goto 9010`,
+        // which bypasses UID 0 (mihomo's own system TCP stack listener) and breaks all TCP
+        // handshakes under `mixed`/`system` stacks. Force `gvisor` (full user-space TCP+UDP)
+        // in whitelist mode so selected apps & multi-user clones work reliably while
+        // unselected apps stay completely outside the TUN.
+        val effectiveStack = if (s.perAppEnabled && s.perAppWhitelist) "gvisor" else s.tunStack
+        b.append("  stack: ").append(effectiveStack).append("\n")
         b.append("  device: mihomo0\n")
         b.append("  ipv6: true\n")
         b.append("  auto-route: true\n")

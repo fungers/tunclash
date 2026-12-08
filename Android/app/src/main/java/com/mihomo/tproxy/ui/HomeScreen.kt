@@ -45,8 +45,6 @@ import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Terminal
-import androidx.compose.material.icons.rounded.Visibility
-import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.WifiProtectedSetup
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -83,7 +81,6 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.model.CoreUiState
 import com.mihomo.tproxy.model.OutboundIpState
-import com.mihomo.tproxy.model.maskIpAddress
 import com.mihomo.tproxy.vm.HomeViewModel
 import kotlinx.coroutines.delay
 import java.util.Locale
@@ -106,7 +103,6 @@ fun HomeScreen(
     val settings by vm.settings.collectAsStateWithLifecycle()
     var showMore by remember { mutableStateOf(false) }
     var confirmResetTraffic by remember { mutableStateOf(false) }
-    var maskIp by remember { mutableStateOf(false) }
 
     val cs = MaterialTheme.colorScheme
     val ctx = LocalContext.current
@@ -203,8 +199,6 @@ fun HomeScreen(
             HeroIpPowerCard(
                 state = state,
                 ipState = outboundIp,
-                masked = maskIp,
-                onToggleMask = { maskIp = !maskIp },
                 onRefreshIp = {
                     view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                     vm.checkOutboundIp()
@@ -518,8 +512,6 @@ fun HomeScreen(
 private fun HeroIpPowerCard(
     state: CoreUiState,
     ipState: OutboundIpState,
-    masked: Boolean,
-    onToggleMask: () -> Unit,
     onRefreshIp: () -> Unit,
     onCopyIp: (String) -> Unit,
     onToggleProxy: () -> Unit
@@ -598,7 +590,7 @@ private fun HeroIpPowerCard(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    // Status header row
+                    // Status header row + compact refresh IP trigger
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Icon(
                             Icons.Rounded.MonitorHeart,
@@ -633,85 +625,76 @@ private fun HeroIpPowerCard(
                                 color = badgeFg
                             )
                         }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    // Country badge + Public IP + Eye / Refresh controls
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (ipState.loading && ipState.countryCode.isBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(cs.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ExpressiveLoadingIndicator(modifier = Modifier.size(15.dp), color = cs.primary)
-                            }
-                        } else {
-                            RegionFlagAvatar(
-                                code = ipState.countryCode.ifBlank { "NET" },
-                                selected = usingProxy && ipState.countryCode.isNotBlank(),
-                                size = 34.dp
-                            )
-                        }
-                        Spacer(Modifier.width(9.dp))
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .then(
-                                    if (ipState.ip.isNotBlank() && !masked) {
-                                        Modifier.clickable { onCopyIp(ipState.ip) }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                        ) {
-                            Text(
-                                text = when {
-                                    ipState.loading && ipState.ip.isBlank() -> "获取 IP 中…"
-                                    ipState.error.isNotBlank() -> "IP 获取失败"
-                                    ipState.ip.isBlank() -> "点刷新获取 IP"
-                                    masked -> maskIpAddress(ipState.ip)
-                                    else -> ipState.ip
-                                },
-                                style = MaterialTheme.typography.titleLarge.copy(
-                                    fontSize = 19.sp,
-                                    fontWeight = FontWeight.Bold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = cs.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        if (ipState.ip.isNotBlank()) {
-                            IconButton(onClick = onToggleMask, modifier = Modifier.size(28.dp)) {
-                                Icon(
-                                    if (masked) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
-                                    contentDescription = if (masked) "显示 IP" else "隐藏 IP",
-                                    tint = cs.onSurfaceVariant,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
+                        Spacer(Modifier.width(4.dp))
                         IconButton(
                             onClick = onRefreshIp,
                             enabled = !ipState.loading,
-                            modifier = Modifier.size(28.dp)
+                            modifier = Modifier.size(26.dp)
                         ) {
                             if (ipState.loading && ipState.ip.isNotBlank()) {
-                                ExpressiveLoadingIndicator(modifier = Modifier.size(14.dp), color = cs.primary)
+                                ExpressiveLoadingIndicator(modifier = Modifier.size(13.dp), color = cs.primary)
                             } else {
                                 Icon(
                                     Icons.Rounded.Refresh,
                                     contentDescription = "刷新 IP",
                                     tint = cs.primary,
-                                    modifier = Modifier.size(16.dp)
+                                    modifier = Modifier.size(15.dp)
                                 )
                             }
                         }
+                    }
+
+                    Spacer(Modifier.height(10.dp))
+
+                    // Country badge + Full Public IP (full width, no eye icon, never truncated for IPv4)
+                    val ipDisplay = when {
+                        ipState.loading && ipState.ip.isBlank() -> "获取 IP 中…"
+                        ipState.error.isNotBlank() -> "IP 获取失败"
+                        ipState.ip.isBlank() -> "点刷新获取 IP"
+                        else -> ipState.ip
+                    }
+                    val isLongIp = ipDisplay.length > 16
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        if (ipState.loading && ipState.countryCode.isBlank()) {
+                            Box(
+                                modifier = Modifier
+                                    .size(30.dp)
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(cs.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                ExpressiveLoadingIndicator(modifier = Modifier.size(14.dp), color = cs.primary)
+                            }
+                        } else {
+                            RegionFlagAvatar(
+                                code = ipState.countryCode.ifBlank { "NET" },
+                                selected = usingProxy && ipState.countryCode.isNotBlank(),
+                                size = 30.dp
+                            )
+                        }
+                        Spacer(Modifier.width(8.dp))
+                        Text(
+                            text = ipDisplay,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontSize = if (isLongIp) 13.5.sp else 18.sp,
+                                lineHeight = if (isLongIp) 18.sp else 23.sp,
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = cs.onSurface,
+                            maxLines = if (isLongIp) 2 else 1,
+                            softWrap = isLongIp,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (ipState.ip.isNotBlank()) {
+                                        Modifier.clickable { onCopyIp(ipState.ip) }
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                        )
                     }
 
                     Spacer(Modifier.height(8.dp))

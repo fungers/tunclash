@@ -62,14 +62,19 @@ class AppInventoryTest {
         val s = ProxySettings(
             perAppEnabled = true,
             perAppWhitelist = true,
+            tunStack = "mixed",
             perAppUids = setOf(10234, 99910234, 1010234, 1110234)
         )
         val yaml = ConfigComposer.defaultConfig(s)
+        assertTrue(yaml.contains("stack: gvisor"))
         assertTrue(yaml.contains("include-uid:"))
         assertTrue(yaml.contains("- 10234"))
         assertTrue(yaml.contains("- 1010234"))
         assertTrue(yaml.contains("- 1110234"))
         assertTrue(yaml.contains("- 99910234"))
         assertFalse(yaml.contains("exclude-uid:"))
+
+        val blacklistYaml = ConfigComposer.defaultConfig(s.copy(perAppWhitelist = false))
+        assertTrue(blacklistYaml.contains("stack: mixed"))
     }
 }
