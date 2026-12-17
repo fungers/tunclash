@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.7.5
+
+**真机日志溯源修复：彻底解决久用切网后误绑 VoLTE/IMS 通话网卡导致全站断网**
+
+- **彻底修复蜂窝切网/信号波动后代理误绑 `rmnet_data1`（VoLTE/IMS 通话专用网卡）导致 Via 等白名单应用国内外网页全打不开的 Bug**：
+  - 根因：在移动网络切换基站/重拨的 1 秒空窗期内，`31000:` 默认上网路由规则会短暂消失；旧版 `ctl.sh` 兜底扫描了 `11000: oif ... uidrange 0-0` 与 `0xc*/0xd*` 受限网络规则，把只有内网 IPv6、无法上公网的 VoLTE/IMS 通话网卡（如 `rmnet_data1`）误认成默认上网网卡并锁死给 mihomo，导致白名单内所有应用国内外网页与 DNS 全部超时
+  - 修复：`ctl.sh` 新增 `is_valid_uplink()` 严格过滤受限/IMS 网卡（拒绝 `0xc*/0xd*` 标记与 `oif`/`uidrange` 规则），要求接口必须 UP 且具备默认路由；切网空窗期安全跳过等待下一秒真正上网网卡就绪；同时纳入 IPv6 变化监测（`iface_ip_sig`）并在 App 端 `NetworkMonitor.currentUplinkInterface()` 同步校验 `NET_CAPABILITY_INTERNET` 与 `NET_CAPABILITY_NOT_RESTRICTED`
+
 ## v1.7.4
 
 **保守稳妥瘦身优化：清理死代码、统一 FhClash 命名与加固运行时脚本**

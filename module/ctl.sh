@@ -257,18 +257,46 @@ iface_has_ip() {
   [ -n "$(iface_ipv4 "$1")" ] || [ -n "$(iface_ipv6 "$1")" ]
 }
 
+iface_ip_sig() {
+  [ -n "$1" ] || return 0
+  printf '%s|%s' "$(iface_ipv4 "$1")" "$(iface_ipv6 "$1")"
+}
+
+# True iff $1 is an UP, non-restricted, internet-capable physical uplink.
+# Explicitly rejects Android restricted PDNs (VoLTE/IMS/MMS/XCAP marked 0xc*/0xd*
+# such as rmnet_data0/1/2) so a brief cellular handoff never pins mihomo to an
+# IMS interface that has no internet access.
+is_valid_uplink() {
+  d="$1"
+  r="$2"
+  is_physical_iface "$d" || return 1
+  ip link show dev "$d" 2>/dev/null | grep -q 'UP' || return 1
+  if printf '%s\n' "$r" | grep -qE "fwmark 0x[cd][0-9a-f]*/.* lookup ${d}($|[[:space:]])"; then
+    return 1
+  fi
+  if ip -4 route show table "$d" 2>/dev/null | grep -q '^default '; then
+    [ -n "$(iface_ipv4 "$d")" ] && return 0
+  fi
+  if ip -6 route show table "$d" 2>/dev/null | grep -q '^default '; then
+    [ -n "$(iface_ipv6 "$d")" ] && return 0
+  fi
+  return 1
+}
+
 # Pure POSIX/Toybox uplink detection (works across Android 10..17 where Netd's
 # default rule pref may be 31000, 29000, or 22000, with or without fwmark/iif lo).
+# Never falls back to `11000: oif <dev> uidrange 0-0` or restricted `0xc*/0xd*` rules;
+# returns empty during the sub-second handoff window so netwatch waits for the real uplink.
 default_uplink_iface() {
   rules="$(ip -4 rule show 2>/dev/null)"
   # 1) Android 13+ Netd default network rule at pref 31000
   iface=$(printf '%s\n' "$rules" | sed -n 's/^31000:.*lookup \([^ ]*\).*/\1/p' | head -n 1)
-  if is_physical_iface "$iface"; then
+  if is_valid_uplink "$iface" "$rules"; then
     echo "$iface"
     return 0
   fi
 
-  # 2) Any default-network rule (fwmark 0x0/0xffff or plain from all)
+  # 2) Non-restricted default-network rules (fwmark 0x0/0xffff, pref 23000, or plain from all)
   cand=""
   best=""
   old_ifs="$IFS"
@@ -277,17 +305,19 @@ default_uplink_iface() {
   for line in $rules; do
     case "$line" in
       *"lookup 2022"*|*"lookup local"*|*"lookup main"*|*"lookup default"*|*"lookup local_network"*) continue ;;
+      *"oif "*|*"uidrange"*) continue ;;
       *"fwmark 0x0/0xffff"*"lookup "*)
         tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
-        if is_physical_iface "$tbl"; then best="$tbl"; break; fi
+        if is_valid_uplink "$tbl" "$rules"; then best="$tbl"; break; fi
         ;;
-      *"uidrange"*|*"fwmark"*|*"iif "*)
+      23000:*"fwmark 0x"*"/0x1ffff"*"lookup "*)
         tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
-        if [ -z "$cand" ] && is_physical_iface "$tbl" && iface_has_ip "$tbl"; then cand="$tbl"; fi
+        if [ -z "$cand" ] && is_valid_uplink "$tbl" "$rules"; then cand="$tbl"; fi
         ;;
+      *"fwmark"*|*"iif "*) continue ;;
       *"from all"*"lookup "*)
         tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
-        if is_physical_iface "$tbl"; then best="$tbl"; break; fi
+        if is_valid_uplink "$tbl" "$rules"; then best="$tbl"; break; fi
         ;;
     esac
   done
@@ -373,7 +403,7 @@ netwatch_loop() {
   trap 'exit 0' TERM INT HUP
   sleep 2
   prev_if="$(default_uplink_iface)"
-  prev_ip="$(iface_ipv4 "$prev_if")"
+  prev_ip="$(iface_ip_sig "$prev_if")"
   tick=0
   while is_running; do
     sleep 1
@@ -393,11 +423,11 @@ netwatch_loop() {
     fi
 
     cur_if="$(default_uplink_iface)"
-    cur_ip="$(iface_ipv4 "$cur_if")"
+    cur_ip="$(iface_ip_sig "$cur_if")"
     if [ -n "$cur_if" ] && { [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ]; }; then
       sleep 1
       cur_if="$(default_uplink_iface)"
-      cur_ip="$(iface_ipv4 "$cur_if")"
+      cur_ip="$(iface_ip_sig "$cur_if")"
       [ -n "$cur_if" ] || continue
       same_if=0
       [ "$cur_if" = "$prev_if" ] && same_if=1

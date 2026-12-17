@@ -273,6 +273,15 @@ object NetworkRecovery {
         val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE)
             as? ConnectivityManager ?: return ""
         val network = cm.activeNetwork ?: return ""
+        val caps = cm.getNetworkCapabilities(network)
+        if (caps != null && (
+                !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    !caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                )
+        ) {
+            return ""
+        }
         return cm.getLinkProperties(network)?.interfaceName.orEmpty()
     }
 
