@@ -21,8 +21,8 @@ android {
         applicationId = "com.mihomo.tproxy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 35
-        versionName = "1.7.7"
+        versionCode = 36
+        versionName = "1.7.8"
     }
 
     buildFeatures {
@@ -46,7 +46,8 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             isDebuggable = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             if (signingReady) signingConfig = signingConfigs.getByName("release")

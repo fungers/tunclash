@@ -7,8 +7,11 @@ object Yaml {
         "port", "socks-port", "mixed-port", "redir-port", "tproxy-port",
         "allow-lan", "bind-address", "mode", "log-level", "ipv6",
         "external-controller", "external-controller-tls", "external-controller-unix",
-        "external-controller-pipe", "external-ui", "secret", "tun", "dns", "profile",
-        "sniffer", "geodata-mode", "geo-auto-update", "find-process-mode",
+        "external-controller-pipe", "external-controller-cors",
+        "external-ui", "external-ui-url", "external-ui-name", "external-doh-server",
+        "secret", "tun", "dns", "profile",
+        "sniffer", "authentication", "skip-auth-prefixes", "iptables",
+        "geodata-mode", "geo-auto-update", "find-process-mode",
         "unified-delay", "tcp-concurrent", "interface-name", "routing-mark", "geox-url",
         "global-client-fingerprint", "keep-alive-interval", "keep-alive-idle"
     )
@@ -21,6 +24,8 @@ object Yaml {
         val out = StringBuilder()
         var skipping = false
         for (line in clean.lines()) {
+            val trimmed = line.trim()
+            if (trimmed == "---" || trimmed == "...") continue
             val m = topKey.find(line)
             if (m != null && !line.startsWith(" ") && !line.startsWith("\t")) {
                 skipping = m.groupValues[1] in MANAGED_KEYS
@@ -86,7 +91,7 @@ object Yaml {
     }
 
     fun hasProxies(yaml: String): Boolean =
-        yaml.lines().any { it.matches(Regex("""^proxies:\s*(?:#.*)?$""")) }
+        yaml.removePrefix("\uFEFF").lines().any { it.matches(Regex("""^proxies:\s*(?:#.*)?$""")) }
 
     /**
      * Returns the raw text blocks of every item under proxies:. Each block keeps

@@ -3,6 +3,8 @@
 DIR=/data/adb/mihomo_tproxy
 BIN=$DIR/bin/mihomo
 CFG=$DIR/data/config.yaml
+START_CFG=$DIR/data/.start.yaml
+RELOAD_CFG=$DIR/data/.reload.yaml
 PROBE_CFG=$DIR/data/probe.yaml
 LOGF=$DIR/logs/core.log
 PROBE_LOGF=$DIR/logs/probe.log
@@ -10,7 +12,9 @@ PIDF=$DIR/run/core.pid
 PROBE_PIDF=$DIR/run/probe.pid
 PROBE_PORT=19090
 WATCH_PIDF=$DIR/run/netwatch.pid
+LAST_UPLINK_FILE=$DIR/run/last_uplink
 START_LOCK=$DIR/run/start.lock
+SELF_MARK=0x1000000
 TUN=mihomo0
 
 is_running() {
@@ -136,6 +140,8 @@ start_probe() {
 
 cleanup_rules_family() {
   fam="$1"
+  while ip "$fam" rule del pref 8920 2>/dev/null; do :; done
+  while ip "$fam" rule del pref 8930 2>/dev/null; do :; done
   while ip "$fam" rule del pref 8990 2>/dev/null; do :; done
   guard=0
   while [ $guard -lt 80 ]; do
@@ -160,33 +166,52 @@ cleanup_rules() {
   cleanup_rules_family -6
   ip link set $TUN down 2>/dev/null
   ip link del $TUN 2>/dev/null
+  rm -f "$LAST_UPLINK_FILE" "$START_CFG" "$RELOAD_CFG" 2>/dev/null
   return 0
 }
 
-# ---------- hotspot / tethering bypass ----------
-# sing-tun installs "9002: not from all iif lo lookup 2022" (and v6 "9003: from all lookup 2022"),
-# which intercepts BOTH:
-#   1) outbound hotspot traffic arriving on the AP interface (iif wlan2/ap0/swlan0/rndis0), AND
-#   2) inbound reply traffic returning from cellular/wifi (iif rmnet_dataX) destined for the
-#      hotspot client's subnet (e.g. 10.206.12.0/24 or 240e:...::/64).
-# Android randomizes hotspot subnets on every reboot/toggle, so we dynamically read the live
-# tether interfaces and their current IPv4/IPv6 subnets from kernel routes and install pref 8990
-# "goto 9010" rules (cleanly refreshed whenever the tether topology changes).
+# Kernel-level anti-loopback shield for mihomo's own sockets (routing-mark: 16777216 = 0x1000000).
+# Ensures mihomo's outbound dials and DNS queries skip table 2022 even if interface-name is empty
+# during cold boot or airplane mode, preventing loopback storms and Fake-IP self-poisoning.
+sync_self_bypass() {
+  sb_r4="$1"
+  sb_r6="$2"
+  while ip -4 rule del pref 8920 2>/dev/null; do :; done
+  while ip -6 rule del pref 8920 2>/dev/null; do :; done
+  is_running || return 0
+  [ -n "$sb_r4" ] || sb_r4="$(ip -4 rule show 2>/dev/null)"
+  [ -n "$sb_r6" ] || sb_r6="$(ip -6 rule show 2>/dev/null)"
+  if printf '%s\n' "$sb_r4" | grep -q '^9010:'; then
+    ip -4 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+  fi
+  if printf '%s\n' "$sb_r6" | grep -q '^9010:'; then
+    ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+  fi
+  return 0
+}
+
+# ---------- lightweight hotspot / tethering direct bypass ----------
+# Zero-iptables bypass: keeps tethered clients (Wi-Fi hotspot / USB / BT) completely
+# direct as if the proxy were off, with zero NAT/FORWARD overhead.
+# Uses sed instead of awk so stock Pixel / minimal toybox ROMs without awk also work.
 
 TETHER_SIG=""
 
-list_tether_ifaces() {
-  # 1) Active tether rules managed by Android Netd (e.g. "21000: from all iif wlan2 lookup rmnet_data4")
-  ip -4 rule show 2>/dev/null | sed -n 's/^[0-9]*:.*iif \([^ ]*\) lookup .*/\1/p' | while read -r d; do
+list_tether_ifaces_from_rules() {
+  lt_r4="$1"
+  lt_r6="$2"
+  {
+    printf '%s\n' "$lt_r4"
+    printf '%s\n' "$lt_r6"
+  } | sed -n 's/^[0-9]*:.*iif \([^ ]*\) lookup .*/\1/p' | while read -r d; do
     case "$d" in
-      ""|lo|"$TUN"|dummy*|rmnet*|ccmni*|v4-*) ;;
+      ""|lo|"$TUN"|dummy*|rmnet*|ccmni*|v4-*|tun*|utun*|abd_*) ;;
       *) echo "$d" ;;
     esac
   done
-  # 2) Known tether/AP interfaces currently UP
   ip -o link show up 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p' | while read -r d; do
     case "$d" in
-      ap[0-9]*|swlan*|softap*|rndis*|ncm*|bt-pan|wlan[1-9]*) echo "$d" ;;
+      ap[0-9]*|ap_*|swlan*|softap*|rndis*|ncm*|bt-pan|wlan[1-9]*) echo "$d" ;;
     esac
   done
 }
@@ -196,7 +221,7 @@ tether_subnets_v4() {
   {
     ip -4 route show table local_network dev "$dev" 2>/dev/null
     ip -4 route show dev "$dev" proto kernel 2>/dev/null
-  } | awk '{print $1}' | grep -E '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+/[0-9]+$' | sort -u
+  } | sed -n 's/^\([0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\.[0-9][0-9]*\/[0-9][0-9]*\).*/\1/p' | sort -u
 }
 
 tether_subnets_v6() {
@@ -204,16 +229,20 @@ tether_subnets_v6() {
   {
     ip -6 route show table local_network dev "$dev" 2>/dev/null
     ip -6 route show dev "$dev" proto kernel 2>/dev/null
-  } | awk '{print $1}' | grep -E '^[0-9a-fA-F:]+/[0-9]+$' | grep -viE '^(fe80:|ff|::/)' | sort -u
+  } | sed -n 's/^\([0-9a-fA-F:][0-9a-fA-F:]*\/[0-9][0-9]*\).*/\1/p' | grep -viE '^(fe80:|ff|::/)' | sort -u
 }
 
 sync_tether_bypass() {
-  ip -4 rule show 2>/dev/null | grep -q '^9010:' || return 0
+  tb_r4="$1"
+  tb_r6="$2"
+  [ -n "$tb_r4" ] || tb_r4="$(ip -4 rule show 2>/dev/null)"
+  printf '%s\n' "$tb_r4" | grep -q '^9010:' || return 0
   # Fast-exit when no hotspot/AP interface is up and no previous tether rules exist.
-  if [ -z "$TETHER_SIG" ] && ! ip -o link show up 2>/dev/null | grep -qE ': (ap[0-9]|swlan|softap|rndis|ncm|bt-pan|wlan[1-9])'; then
+  if [ -z "$TETHER_SIG" ] && ! ip -o link show up 2>/dev/null | grep -qE ': (ap[0-9]|ap_|swlan|softap|rndis|ncm|bt-pan|wlan[1-9])'; then
     return 0
   fi
-  ifaces=$(list_tether_ifaces | sort -u)
+  [ -n "$tb_r6" ] || tb_r6="$(ip -6 rule show 2>/dev/null)"
+  ifaces=$(list_tether_ifaces_from_rules "$tb_r4" "$tb_r6" | sort -u)
   sig=""
   for dev in $ifaces; do
     [ -n "$dev" ] || continue
@@ -221,31 +250,101 @@ sync_tether_bypass() {
     s6=$(tether_subnets_v6 "$dev" | tr '\n' ',')
     sig="${sig}${dev}|${s4}|${s6};"
   done
-  # Fast path: topology unchanged and rules still installed (check 8990 exists when ifaces non-empty).
+  # Fast path: topology unchanged and rules still installed.
   if [ "$sig" = "$TETHER_SIG" ]; then
-    if [ -z "$ifaces" ] || ip -4 rule show 2>/dev/null | grep -q '^8990:'; then
+    if [ -z "$ifaces" ] || printf '%s\n' "$tb_r4" | grep -q '^8990:'; then
       return 0
     fi
   fi
-  # Refresh pref 8990 rules cleanly so stale randomized hotspot subnets never linger.
   while ip -4 rule del pref 8990 2>/dev/null; do :; done
   while ip -6 rule del pref 8990 2>/dev/null; do :; done
-  has_v6_9010=0
-  ip -6 rule show 2>/dev/null | grep -q '^9010:' && has_v6_9010=1
-  for dev in $ifaces; do
-    [ -n "$dev" ] || continue
-    ip -4 rule add pref 8990 iif "$dev" goto 9010 2>/dev/null
-    for net4 in $(tether_subnets_v4 "$dev"); do
-      ip -4 rule add pref 8990 to "$net4" goto 9010 2>/dev/null
-    done
+  if [ -n "$ifaces" ]; then
+    has_v6_9010=0
+    printf '%s\n' "$tb_r6" | grep -q '^9010:' && has_v6_9010=1
+    # Keep local_network LAN routes & dnsmasq (UID 1052) ahead of table 2022.
+    ip -4 rule add pref 8990 lookup local_network suppress_prefixlength 0 2>/dev/null ||
+      ip -4 rule add pref 8990 lookup 97 suppress_prefixlength 0 2>/dev/null
+    ip -4 rule add pref 8990 uidrange 1052-1052 goto 9010 2>/dev/null
     if [ "$has_v6_9010" = "1" ]; then
-      ip -6 rule add pref 8990 iif "$dev" goto 9010 2>/dev/null
-      for net6 in $(tether_subnets_v6 "$dev"); do
-        ip -6 rule add pref 8990 to "$net6" goto 9010 2>/dev/null
+      ip -6 rule add pref 8990 lookup local_network suppress_prefixlength 0 2>/dev/null ||
+        ip -6 rule add pref 8990 lookup 97 suppress_prefixlength 0 2>/dev/null
+      ip -6 rule add pref 8990 uidrange 1052-1052 goto 9010 2>/dev/null
+    fi
+    for dev in $ifaces; do
+      [ -n "$dev" ] || continue
+      ip -4 rule add pref 8990 iif "$dev" goto 9010 2>/dev/null
+      for net4 in $(tether_subnets_v4 "$dev"); do
+        ip -4 rule add pref 8990 to "$net4" goto 9010 2>/dev/null
       done
+      if [ "$has_v6_9010" = "1" ]; then
+        ip -6 rule add pref 8990 iif "$dev" goto 9010 2>/dev/null
+        for net6 in $(tether_subnets_v6 "$dev"); do
+          ip -6 rule add pref 8990 to "$net6" goto 9010 2>/dev/null
+        done
+      fi
+    done
+  fi
+  TETHER_SIG="$sig"
+  return 0
+}
+
+# ---------- standby network validation bypass ----------
+# Android NetworkStack (UID 1073) & netd DNS (UID 1051) probe standby/candidate
+# physical networks (e.g. 5G while on weak Wi-Fi, or candidate Wi-Fi while on 5G)
+# using explicit per-network fwmarks (0x10000 | netId, pref 13000/16000). Without
+# bypassing those non-default marks ahead of sing-tun's pref 9001, probes for 5G
+# get hijacked into mihomo0 and sent out the stalled Wi-Fi, blocking automatic
+# Wi-Fi -> 5G failover. The active default network stays untouched.
+
+cleanup_netprobe() {
+  while ip -4 rule del pref 8930 2>/dev/null; do :; done
+  while ip -6 rule del pref 8930 2>/dev/null; do :; done
+  return 0
+}
+
+standby_probe_marks_from_rules() {
+  sp_cur="$1"
+  sp_r4="$2"
+  sp_r6="$3"
+  [ -n "$sp_cur" ] || return 0
+  {
+    printf '%s\n' "$sp_r4"
+    printf '%s\n' "$sp_r6"
+  } |
+    grep -E '^(13000|16000):' |
+    sed -n 's/^[0-9]*:.*fwmark \(0x1[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]\)\/0x1ffff.* lookup \([^ ]*\).*/\1 \2/p' |
+    sort -u |
+    while read -r mark tbl; do
+      [ -n "$mark" ] && [ -n "$tbl" ] || continue
+      dev="$(resolve_table_uplink "$tbl" "$sp_r4")" || continue
+      [ "$dev" != "$sp_cur" ] && echo "$mark"
+    done | sort -u
+}
+
+sync_netprobe() {
+  sn_cur="$1"
+  sn_r4="$2"
+  sn_r6="$3"
+  cleanup_netprobe
+  is_running || return 0
+  [ -n "$sn_cur" ] || return 0
+  [ -n "$sn_r4" ] || sn_r4="$(ip -4 rule show 2>/dev/null)"
+  [ -n "$sn_r6" ] || sn_r6="$(ip -6 rule show 2>/dev/null)"
+  marks="$(standby_probe_marks_from_rules "$sn_cur" "$sn_r4" "$sn_r6")"
+  [ -n "$marks" ] || return 0
+  has_9010_v4=0; printf '%s\n' "$sn_r4" | grep -q '^9010:' && has_9010_v4=1
+  has_9010_v6=0; printf '%s\n' "$sn_r6" | grep -q '^9010:' && has_9010_v6=1
+  for m in $marks; do
+    if [ "$has_9010_v4" -eq 1 ]; then
+      ip -4 rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1073-1073 goto 9010 2>/dev/null
+      ip -4 rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1051-1051 goto 9010 2>/dev/null
+    fi
+    if [ "$has_9010_v6" -eq 1 ]; then
+      ip -6 rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1073-1073 goto 9010 2>/dev/null
+      ip -6 rule add pref 8930 fwmark "${m}/0x1ffff" uidrange 1051-1051 goto 9010 2>/dev/null
     fi
   done
-  TETHER_SIG="$sig"
+  echo "level=info msg=\"[netprobe] standby validation bypass active for marks: $(echo $marks) (default=$sn_cur)\"" >> "$LOGF"
   return 0
 }
 
@@ -258,7 +357,7 @@ preflight_conflicts() {
       tun*|utun*|wg*|sing*) echo "level=warning msg=\"[preflight] detected foreign TUN device $dev; multiple transparent proxies may conflict\"" >> "$LOGF" ;;
     esac
   done
-  vpn_rules=$(ip rule show 2>/dev/null | grep -c 'fwmark 0x0/0x20000 uidrange')
+  vpn_rules=$(ip -4 rule show 2>/dev/null | grep -c 'fwmark 0x0/0x20000 uidrange')
   if [ "${vpn_rules:-0}" -gt 0 ]; then
     echo "level=warning msg=\"[preflight] $vpn_rules VPN-like ip rule(s) present; mihomo interface auto-detect may misread them\"" >> "$LOGF"
   fi
@@ -269,8 +368,6 @@ preflight_conflicts() {
 # leak, and when the config contains IP-CIDR6,::/0,REJECT (the user turned IPv6
 # off) we reject only packets whose output interface is the proxy TUN. Telephony
 # uses rmnet_dataX, never mihomo0, so IMS/VoLTE on an IPv6-only PDN is untouched.
-# Older builds rejected IPv6 globally, which broke calls/SMS; cleanup_ipv6()
-# removes those legacy rules.
 
 ipv6_disabled() { grep -q 'IP-CIDR6,::/0,REJECT' "$CFG" 2>/dev/null; }
 
@@ -351,88 +448,112 @@ raw_http_ok() {
   esac
 }
 
-is_physical_iface() {
+is_valid_uplink_name() {
   case "$1" in
-    wlan0|wifi*|rmnet*|v4-rmnet*|ccmni*|wwan*|pdp*|eth*|usb*|rndis*) return 0 ;;
+    ""|local|main|default|local_network|mihomo0|lo|tun*|utun*|dummy*|abd_*|*_local|rndis*|ncm*|swlan*|ap[0-9]*|ap_*|softap*|bt-pan) return 1 ;;
+  esac
+  # Reject pure numeric routing table IDs (e.g. 1024, 1032) and malformed tokens.
+  case "$1" in
+    *[!0-9]*) ;;
     *) return 1 ;;
   esac
+  case "$1" in
+    *[!A-Za-z0-9_.-]*) return 1 ;;
+  esac
+  [ -d "/sys/class/net/$1" ] || return 1
+  ip link show dev "$1" 2>/dev/null | grep -q 'UP' || return 1
+  return 0
 }
 
-iface_ipv4() {
+# Stable IP token for change detection: prefer IPv4 so routine RFC 4941 IPv6 privacy
+# address rotations never cause false handoffs; on IPv6-only cellular links ignore
+# temporary/deprecated addresses.
+iface_addr_token() {
   [ -n "$1" ] || return 0
-  ip -4 addr show dev "$1" scope global 2>/dev/null | sed -n 's/.*inet \([^/ ]*\).*/\1/p' | head -n 1
-}
-
-iface_ipv6() {
-  [ -n "$1" ] || return 0
-  ip -6 addr show dev "$1" scope global 2>/dev/null | sed -n 's/.*inet6 \([^/ ]*\).*/\1/p' | head -n 1
-}
-
-iface_has_ip() {
-  [ -n "$(iface_ipv4 "$1")" ] || [ -n "$(iface_ipv6 "$1")" ]
-}
-
-iface_ip_sig() {
-  [ -n "$1" ] || return 0
-  printf '%s|%s' "$(iface_ipv4 "$1")" "$(iface_ipv6 "$1")"
-}
-
-# True iff $1 is an UP, non-restricted, internet-capable physical uplink.
-# Explicitly rejects Android restricted PDNs (VoLTE/IMS/MMS/XCAP marked 0xc*/0xd*
-# such as rmnet_data0/1/2) so a brief cellular handoff never pins mihomo to an
-# IMS interface that has no internet access.
-is_valid_uplink() {
-  d="$1"
-  r="$2"
-  is_physical_iface "$d" || return 1
-  ip link show dev "$d" 2>/dev/null | grep -q 'UP' || return 1
-  if printf '%s\n' "$r" | grep -qE "fwmark 0x[cd][0-9a-f]*/.* lookup ${d}($|[[:space:]])"; then
-    return 1
-  fi
-  if ip -4 route show table "$d" 2>/dev/null | grep -q '^default '; then
-    [ -n "$(iface_ipv4 "$d")" ] && return 0
-  fi
-  if ip -6 route show table "$d" 2>/dev/null | grep -q '^default '; then
-    [ -n "$(iface_ipv6 "$d")" ] && return 0
-  fi
-  return 1
-}
-
-# Pure POSIX/Toybox uplink detection (works across Android 10..17 where Netd's
-# default rule pref may be 31000, 29000, or 22000, with or without fwmark/iif lo).
-# Never falls back to `11000: oif <dev> uidrange 0-0` or restricted `0xc*/0xd*` rules;
-# returns empty during the sub-second handoff window so netwatch waits for the real uplink.
-default_uplink_iface() {
-  rules="$(ip -4 rule show 2>/dev/null)"
-  # 1) Android 13+ Netd default network rule at pref 31000
-  iface=$(printf '%s\n' "$rules" | sed -n 's/^31000:.*lookup \([^ ]*\).*/\1/p' | head -n 1)
-  if is_valid_uplink "$iface" "$rules"; then
-    echo "$iface"
+  ip4=$(ip -4 addr show dev "$1" scope global 2>/dev/null | sed -n 's/.*inet \([^/ ]*\).*/\1/p' | head -n 1)
+  if [ -n "$ip4" ]; then
+    echo "$ip4"
     return 0
   fi
+  ip6=$(ip -6 addr show dev "$1" scope global 2>/dev/null | grep -v 'temporary' | grep -v 'deprecated' | sed -n 's/.*inet6 \([^/ ]*\).*/\1/p' | head -n 1)
+  if [ -z "$ip6" ]; then
+    ip6=$(ip -6 addr show dev "$1" scope global 2>/dev/null | grep -v 'deprecated' | sed -n 's/.*inet6 \([^/ ]*\).*/\1/p' | head -n 1)
+  fi
+  echo "$ip6"
+}
 
-  # 2) Non-restricted default-network rules (fwmark 0x0/0xffff, pref 23000, or plain from all)
+# Resolve the real internet-capable physical device behind a routing table name or numeric
+# Netd table ID (e.g. 1024, 1032), while explicitly rejecting restricted Android 16
+# VoLTE/IMS/MMS/XCAP PDNs marked 0xc*/0xd* (such as rmnet_data0/1/2).
+resolve_table_uplink() {
+  tbl="$1"
+  rt_rules="$2"
+  [ -n "$tbl" ] || return 1
+  case "$tbl" in
+    local|main|default|local_network|2022|233|234) return 1 ;;
+  esac
+  if [ -n "$rt_rules" ] && printf '%s\n' "$rt_rules" | grep -qE "fwmark 0x[cd][0-9a-f]*/.* lookup ${tbl}($|[[:space:]])"; then
+    return 1
+  fi
+  dev=$(ip -4 route show table "$tbl" 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  if [ -z "$dev" ]; then
+    dev=$(ip -6 route show table "$tbl" 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  fi
+  [ -n "$dev" ] || return 1
+  if [ -n "$rt_rules" ] && [ "$dev" != "$tbl" ] && printf '%s\n' "$rt_rules" | grep -qE "fwmark 0x[cd][0-9a-f]*/.* lookup ${dev}($|[[:space:]])"; then
+    return 1
+  fi
+  is_valid_uplink_name "$dev" || return 1
+  [ -n "$(iface_addr_token "$dev")" ] || return 1
+  echo "$dev"
+  return 0
+}
+
+default_uplink_from_rules() {
+  du_r4="$1"
+  du_r6="$2"
+  # 1) Android 12+ Netd default network (pref 31000) & Android 8-11 (pref 22000).
+  for pref in 31000 22000; do
+    for tbl in $(printf '%s\n' "$du_r4" | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
+      if dev="$(resolve_table_uplink "$tbl" "$du_r4")"; then
+        echo "$dev"
+        return 0
+      fi
+    done
+    if [ -n "$du_r6" ]; then
+      for tbl in $(printf '%s\n' "$du_r6" | sed -n "s/^${pref}:.*lookup \([^ ]*\).*/\1/p"); do
+        if dev="$(resolve_table_uplink "$tbl" "$du_r6")"; then
+          echo "$dev"
+          return 0
+        fi
+      done
+    fi
+  done
+
+  # 2) Non-restricted default-network rules (fwmark 0x0/0xffff, pref 23000, or plain from all).
   cand=""
   best=""
   old_ifs="$IFS"
   IFS='
 '
-  for line in $rules; do
+  for line in $du_r4; do
     case "$line" in
       *"lookup 2022"*|*"lookup local"*|*"lookup main"*|*"lookup default"*|*"lookup local_network"*) continue ;;
       *"oif "*|*"uidrange"*) continue ;;
       *"fwmark 0x0/0xffff"*"lookup "*)
         tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
-        if is_valid_uplink "$tbl" "$rules"; then best="$tbl"; break; fi
+        if dev="$(resolve_table_uplink "$tbl" "$du_r4")"; then best="$dev"; break; fi
         ;;
       23000:*"fwmark 0x"*"/0x1ffff"*"lookup "*)
         tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
-        if [ -z "$cand" ] && is_valid_uplink "$tbl" "$rules"; then cand="$tbl"; fi
+        if [ -z "$cand" ]; then
+          if dev="$(resolve_table_uplink "$tbl" "$du_r4")"; then cand="$dev"; fi
+        fi
         ;;
       *"fwmark"*|*"iif "*) continue ;;
       *"from all"*"lookup "*)
         tbl=$(printf '%s\n' "$line" | sed -n 's/.*lookup \([^ ]*\).*/\1/p')
-        if is_valid_uplink "$tbl" "$rules"; then best="$tbl"; break; fi
+        if dev="$(resolve_table_uplink "$tbl" "$du_r4")"; then best="$dev"; break; fi
         ;;
     esac
   done
@@ -446,7 +567,27 @@ default_uplink_iface() {
     echo "$cand"
     return 0
   fi
+
+  # 3) Fallback for non-Netd layouts: inspect main default route.
+  dev=$(ip -4 route show table main 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  if [ -z "$dev" ]; then
+    dev=$(ip -6 route show table main 2>/dev/null | sed -n '/^default /s/.* dev \([^ ]*\).*/\1/p' | head -n 1)
+  fi
+  if is_valid_uplink_name "$dev" && [ -n "$(iface_addr_token "$dev")" ]; then
+    echo "$dev"
+    return 0
+  fi
   echo ""
+}
+
+default_uplink_iface() {
+  r4="$(ip -4 rule show 2>/dev/null)"
+  dev="$(default_uplink_from_rules "$r4" "")"
+  if [ -n "$dev" ]; then
+    echo "$dev"
+    return 0
+  fi
+  default_uplink_from_rules "$r4" "$(ip -6 rule show 2>/dev/null)"
 }
 
 iface_label() {
@@ -471,21 +612,77 @@ notify_handoff() {
     *) msg="已切换至${label} · 已秒速重连" ;;
   esac
   if pm path com.mihomo.tproxy >/dev/null 2>&1; then
-    am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 --es message "$msg" >/dev/null 2>&1
+    # Backgrounded so netwatch never blocks on goAsync()'s overlay animation.
+    am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 --es message "$msg" >/dev/null 2>&1 &
   elif command -v cmd >/dev/null 2>&1; then
-    cmd notification post -t "FhClash" tunclash_net "$msg" >/dev/null 2>&1
+    cmd notification post -t "FhClash" tunclash_net "$msg" >/dev/null 2>&1 &
   fi
+}
+
+soft_reload_with_uplink() {
+  sr_if="$1"
+  if is_valid_uplink_name "$sr_if" && [ -f "$CFG" ]; then
+    {
+      printf 'interface-name: "%s"\n' "$sr_if"
+      grep -v '^interface-name:' "$CFG"
+    } > "$RELOAD_CFG" 2>/dev/null
+    if [ -s "$RELOAD_CFG" ]; then
+      chmod 644 "$RELOAD_CFG" 2>/dev/null
+      raw_http PUT "/configs?force=false" "{\"path\":\"$RELOAD_CFG\"}" >/dev/null
+      return 0
+    fi
+  fi
+  raw_http PUT "/configs?force=false" "{\"path\":\"$CFG\"}" >/dev/null
+}
+
+# Return 0 if the active outbound leaf uses a stateful QUIC/UDP pool (Hysteria2/TUIC/
+# AnyTLS/WireGuard/SSH); 1 for plain TCP/DIRECT (no soft reload needed); 2 if unknown.
+active_leaf_is_stateful() {
+  pj="$(raw_http GET /proxies "")"
+  [ -n "$pj" ] || return 2
+  lines="$(printf '%s' "$pj" | tr '}' '\n')"
+  cur=""
+  if printf '%s\n' "$lines" | grep -Fq '"name":"🚀 节点选择"'; then
+    cur="🚀 节点选择"
+  else
+    cur="$(printf '%s\n' "$lines" | grep -F '"type":"Selector"' | grep -Fv '"name":"GLOBAL"' | head -n 1 | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')"
+  fi
+  [ -n "$cur" ] || return 2
+  hop=0
+  while [ $hop -lt 5 ]; do
+    hop=$((hop+1))
+    line="$(printf '%s\n' "$lines" | grep -F "\"name\":\"$cur\"" | head -n 1)"
+    [ -n "$line" ] || return 2
+    nxt="$(printf '%s' "$line" | sed -n 's/.*"now":"\([^"]*\)".*/\1/p')"
+    if [ -z "$nxt" ] || [ "$nxt" = "$cur" ]; then
+      ptype="$(printf '%s' "$line" | sed -n 's/.*"type":"\([^"]*\)".*/\1/p' | tr 'A-Z' 'a-z')"
+      case "$ptype" in
+        hysteria|hysteria2|tuic|anytls|wireguard|ssh) return 0 ;;
+        "") return 2 ;;
+        *) return 1 ;;
+      esac
+    fi
+    cur="$nxt"
+  done
+  return 2
 }
 
 rebind_uplink() {
   target_if="$1"
-  live_cfg="$2"
-  [ -n "$target_if" ] || return 1
+  target_ip="$2"
+  live_cfg="$3"
+  reason="$4"
+  is_valid_uplink_name "$target_if" || return 1
+  [ -n "$target_ip" ] || return 1
   live_mode="$(printf '%s' "$live_cfg" | sed -n 's/.*"mode":"\([^"]*\)".*/\1/p')"
-  # Reset persistent QUIC/UDP outbound pools (Hysteria2/TUIC/AnyTLS/WireGuard) via a
-  # light force=false reload (~40ms, keeps TUN & routes intact) so they don't stall 30s.
-  if [ "$live_mode" != "direct" ] && grep -qiE 'type:[[:space:]]*(hysteria2?|tuic|anytls|wireguard)' "$CFG" 2>/dev/null; then
-    raw_http PUT "/configs?force=false" "{\"path\":\"$CFG\"}" >/dev/null
+  # Reset persistent QUIC/UDP outbound pools only when the active leaf actually uses one;
+  # plain TCP/VLESS/VMess/SS/Trojan skips full reload for instant handoff.
+  if [ "$live_mode" != "direct" ] && grep -qiE 'type:[[:space:]]*(hysteria2?|tuic|anytls|wireguard|ssh)' "$CFG" 2>/dev/null; then
+    active_leaf_is_stateful
+    sf=$?
+    if [ "$sf" -eq 0 ] || { [ "$sf" -eq 2 ] && [ "$reason" = "handoff" ]; }; then
+      soft_reload_with_uplink "$target_if"
+    fi
   fi
   case "$live_mode" in
     rule|global|direct)
@@ -497,6 +694,7 @@ rebind_uplink() {
   esac
   raw_http DELETE /connections "" >/dev/null
   raw_http POST /cache/dns/flush "" >/dev/null
+  printf '%s' "${target_if}|${target_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
   return 0
 }
 
@@ -517,16 +715,23 @@ netwatch_loop() {
   # Exit immediately on planned stop/restart so we never run crash-cleanup against a newly started core.
   trap 'exit 0' TERM INT HUP
   sleep 2
-  prev_if="$(default_uplink_iface)"
-  prev_ip="$(iface_ip_sig "$prev_if")"
+  r4="$(ip -4 rule show 2>/dev/null)"
+  r6="$(ip -6 rule show 2>/dev/null)"
+  prev_if="$(default_uplink_from_rules "$r4" "$r6")"
+  prev_ip="$(iface_addr_token "$prev_if")"
+  if [ -n "$prev_if" ] && [ -n "$prev_ip" ] && [ ! -f "$LAST_UPLINK_FILE" ]; then
+    printf '%s' "${prev_if}|${prev_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
+  fi
+  sync_self_bypass "$r4" "$r6"
+  sync_tether_bypass "$r4" "$r6"
+  prev_probe="${prev_if}|$(standby_probe_marks_from_rules "$prev_if" "$r4" "$r6" | tr '\n' ',')"
+  sync_netprobe "$prev_if" "$r4" "$r6"
   tick=0
+  offline_ticks=0
+  link_dropped=0
   while is_running; do
     sleep 1
     tick=$((tick+1))
-    # Keep hotspot bypass rules fresh even if the user enables Hotspot AFTER starting the proxy.
-    if [ $((tick % 2)) -eq 0 ]; then
-      sync_tether_bypass
-    fi
     if [ $((tick % 60)) -eq 0 ]; then
       log_size=$(wc -c < "$LOGF" 2>/dev/null | tr -d ' ')
       case "$log_size" in ''|*[!0-9]*) log_size=0 ;; esac
@@ -537,22 +742,61 @@ netwatch_loop() {
       fi
     fi
 
-    cur_if="$(default_uplink_iface)"
-    cur_ip="$(iface_ip_sig "$cur_if")"
-    if [ -n "$cur_if" ] && { [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ]; }; then
+    # Cache ip rule dump once per tick to minimize netlink overhead & battery drain.
+    r4="$(ip -4 rule show 2>/dev/null)"
+    r6=""
+    cur_if="$(default_uplink_from_rules "$r4" "")"
+    if [ -z "$cur_if" ]; then
+      r6="$(ip -6 rule show 2>/dev/null)"
+      cur_if="$(default_uplink_from_rules "$r4" "$r6")"
+    fi
+
+    # Track hotspot bypass & standby network validation probes every 2s.
+    if [ $((tick % 2)) -eq 0 ]; then
+      [ -n "$r6" ] || r6="$(ip -6 rule show 2>/dev/null)"
+      sync_tether_bypass "$r4" "$r6"
+      cur_probe="${cur_if}|$(standby_probe_marks_from_rules "$cur_if" "$r4" "$r6" | tr '\n' ',')"
+      if [ "$cur_probe" != "$prev_probe" ]; then
+        prev_probe="$cur_probe"
+        sync_netprobe "$cur_if" "$r4" "$r6"
+      fi
+    fi
+
+    cur_ip="$(iface_addr_token "$cur_if")"
+    if [ -z "$cur_if" ] || [ -z "$cur_ip" ]; then
+      offline_ticks=$((offline_ticks+1))
+      [ "$offline_ticks" -ge 2 ] && link_dropped=1
+      continue
+    fi
+    offline_ticks=0
+
+    if [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ] || [ "$link_dropped" -eq 1 ]; then
       sleep 1
-      cur_if="$(default_uplink_iface)"
-      cur_ip="$(iface_ip_sig "$cur_if")"
-      [ -n "$cur_if" ] || continue
+      r4="$(ip -4 rule show 2>/dev/null)"
+      r6="$(ip -6 rule show 2>/dev/null)"
+      cur_if="$(default_uplink_from_rules "$r4" "$r6")"
+      cur_ip="$(iface_addr_token "$cur_if")"
+      if [ -z "$cur_if" ] || [ -z "$cur_ip" ]; then
+        continue
+      fi
       same_if=0
       [ "$cur_if" = "$prev_if" ] && same_if=1
+      was_drop="$link_dropped"
+      link_dropped=0
+      prev_probe="${cur_if}|$(standby_probe_marks_from_rules "$cur_if" "$r4" "$r6" | tr '\n' ',')"
+      sync_netprobe "$cur_if" "$r4" "$r6"
+      cur_tok="${cur_if}|${cur_ip}"
+      handled_tok="$(cat "$LAST_UPLINK_FILE" 2>/dev/null)"
       live_cfg="$(raw_http GET /configs "")"
-      if [ "$same_if" = "1" ] || ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
-        if rebind_uplink "$cur_if" "$live_cfg"; then
+      live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+      if [ "$live_if" != "$cur_if" ] || [ "$handled_tok" != "$cur_tok" ] || [ "$was_drop" -eq 1 ]; then
+        if rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "handoff"; then
           prev_if="$cur_if"
           prev_ip="$cur_ip"
           echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
-          [ "$same_if" = "0" ] && notify_handoff "$cur_if"
+          if [ "$same_if" -eq 0 ] || [ "$was_drop" -eq 1 ]; then
+            notify_handoff "$cur_if"
+          fi
         else
           echo "level=warning msg=\"[netwatch] failed to rebind outbound interface => $cur_if; will retry\"" >> "$LOGF"
         fi
@@ -560,12 +804,13 @@ netwatch_loop() {
         prev_if="$cur_if"
         prev_ip="$cur_ip"
       fi
-    elif [ -n "$cur_if" ] && [ $((tick % 10)) -eq 0 ]; then
-      # Periodic self-heal: if Mihomo lost its interface binding (e.g. cold boot
-      # before network was ready, or a config reload cleared interface-name), pin it.
+    elif [ $((tick % 5)) -eq 0 ]; then
+      # Lightweight 5s self-heal: if Mihomo lost its interface binding (e.g. cold boot
+      # before network was ready, or a config reload cleared interface-name), re-pin it.
       live_cfg="$(raw_http GET /configs "")"
-      if [ -n "$live_cfg" ] && ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
-        if rebind_uplink "$cur_if" "$live_cfg"; then
+      live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+      if [ -n "$live_cfg" ] && [ "$live_if" != "$cur_if" ]; then
+        if rebind_uplink "$cur_if" "$cur_ip" "$live_cfg" "heal"; then
           prev_if="$cur_if"
           prev_ip="$cur_ip"
           echo "level=info msg=\"[netwatch] self-healed outbound interface => $cur_if ($cur_ip)\"" >> "$LOGF"
@@ -583,9 +828,9 @@ netwatch_loop() {
   echo "level=warning msg=\"[netwatch] core exited unexpectedly; restored direct networking\"" >> "$LOGF"
   if pm path com.mihomo.tproxy >/dev/null 2>&1; then
     am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 \
-      --es message "内核已退出 · 已恢复直连，请重新开启代理" --ez critical true >/dev/null 2>&1
+      --es message "内核已退出 · 已恢复直连，请重新开启代理" --ez critical true >/dev/null 2>&1 &
   elif command -v cmd >/dev/null 2>&1; then
-    cmd notification post -t "FhClash" tunclash_net "内核已退出 · 已恢复直连" >/dev/null 2>&1
+    cmd notification post -t "FhClash" tunclash_net "内核已退出 · 已恢复直连" >/dev/null 2>&1 &
   fi
   rm -f "$WATCH_PIDF"
 }
@@ -623,9 +868,16 @@ wait_tun_ready() {
 
 pin_uplink() {
   up_if=$(default_uplink_iface)
-  if [ -n "$up_if" ]; then
-    raw_http_ok PATCH /configs "{\"interface-name\":\"$up_if\"}" &&
-      echo "level=info msg=\"[start] pinned outbound interface => $up_if\"" >> "$LOGF"
+  up_ip=$(iface_addr_token "$up_if")
+  if is_valid_uplink_name "$up_if" && [ -n "$up_ip" ]; then
+    live_cfg="$(raw_http GET /configs "")"
+    live_if="$(printf '%s' "$live_cfg" | sed -n 's/.*"interface-name":"\([^"]*\)".*/\1/p')"
+    if [ "$live_if" != "$up_if" ]; then
+      raw_http_ok PATCH /configs "{\"interface-name\":\"$up_if\"}" &&
+        raw_http DELETE /connections "" >/dev/null
+    fi
+    printf '%s' "${up_if}|${up_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
+    echo "level=info msg=\"[start] pinned outbound interface => $up_if ($up_ip)\"" >> "$LOGF"
   fi
   return 0
 }
@@ -672,7 +924,21 @@ start() {
   if [ -f "$LOGF" ]; then mv -f "$LOGF" "$LOGF.old"; fi
   preflight_conflicts
   cd $DIR/data || { release_start_lock; trap - EXIT INT TERM; return 1; }
-  nohup $BIN -d $DIR/data -f $CFG >> $LOGF 2>&1 &
+  # Pre-bind the live physical uplink BEFORE mihomo spawns so the very first DNS/UDP
+  # sockets use SO_BINDTODEVICE even on cold boot / CLI start.
+  RUN_CFG="$CFG"
+  init_if="$(default_uplink_iface)"
+  if is_valid_uplink_name "$init_if" && [ -f "$CFG" ]; then
+    {
+      printf 'interface-name: "%s"\n' "$init_if"
+      grep -v '^interface-name:' "$CFG"
+    } > "$START_CFG" 2>/dev/null
+    if [ -s "$START_CFG" ]; then
+      chmod 644 "$START_CFG" 2>/dev/null
+      RUN_CFG="$START_CFG"
+    fi
+  fi
+  nohup $BIN -d $DIR/data -f "$RUN_CFG" >> $LOGF 2>&1 &
   echo $! > $PIDF
   i=0
   api_ready=0
@@ -709,11 +975,15 @@ start() {
     echo "start timeout"
     return 1
   fi
-  # Wait for mihomo0 + table 2022 rules BEFORE patching interface-name or applying bypass rules.
+  # Wait for mihomo0 + table 2022 rules BEFORE applying bypass/probe rules or patching interface-name.
   wait_tun_ready
+  r4="$(ip -4 rule show 2>/dev/null)"
+  r6="$(ip -6 rule show 2>/dev/null)"
+  sync_self_bypass "$r4" "$r6"
   block_tun_ipv6
-  sync_tether_bypass
+  sync_tether_bypass "$r4" "$r6"
   pin_uplink
+  sync_netprobe "$(default_uplink_from_rules "$r4" "$r6")" "$r4" "$r6"
   start_netwatch
   release_start_lock
   trap - EXIT INT TERM
@@ -751,7 +1021,14 @@ case "$1" in
   probe-status) if is_probe_running; then echo running; else echo stopped; fi ;;
   cleanup) stop_probe; stop_netwatch; cleanup_ipv6; cleanup_rules; release_start_lock; echo cleaned ;;
   sync-ipv6) cleanup_ipv6; block_tun_ipv6; echo synced ;;
-  sync-tether) sync_tether_bypass; echo synced ;;
+  sync-tether)
+    r4="$(ip -4 rule show 2>/dev/null)"
+    r6="$(ip -6 rule show 2>/dev/null)"
+    sync_self_bypass "$r4" "$r6"
+    sync_tether_bypass "$r4" "$r6"
+    sync_netprobe "$(default_uplink_from_rules "$r4" "$r6")" "$r4" "$r6"
+    echo synced
+    ;;
   netwatch) netwatch_loop ;;
   *) echo "usage: $0 start|stop|restart|status|cleanup|sync-ipv6|sync-tether" ;;
 esac

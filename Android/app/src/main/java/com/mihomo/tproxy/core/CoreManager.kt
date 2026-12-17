@@ -337,6 +337,16 @@ class CoreManager(private val ctx: Context) {
     /** Re-applies hotspot/tethering iif bypass rules after a config reload rebuilds TUN rules. */
     fun syncTetherBypass(): Boolean = RootShell.exec("sh $CTL sync-tether", 10).ok
 
+    /** Reads the last uplink token (`iface|ip`) written by `ctl.sh` netwatch/pin_uplink. */
+    fun readLastUplinkToken(): String? =
+        RootShell.exec("cat '$DIR/run/last_uplink' 2>/dev/null", 6).out.trim().takeIf { it.isNotBlank() }
+
+    /** Persists the last handled uplink token (`iface|ip`) so netwatch & App stay deduplicated. */
+    fun writeLastUplinkToken(token: String) {
+        if (token.isBlank() || !token.matches(Regex("[A-Za-z0-9_.:|-]{1,96}"))) return
+        RootShell.exec("mkdir -p $DIR/run && printf '%s' '$token' > $DIR/run/last_uplink", 6)
+    }
+
     /** Verifies mihomo0 and policy routing table 2022 are intact after a hot reload. */
     fun isTunHealthy(): Boolean {
         val r = RootShell.exec(

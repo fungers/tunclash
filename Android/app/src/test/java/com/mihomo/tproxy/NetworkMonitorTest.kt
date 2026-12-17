@@ -40,6 +40,18 @@ class NetworkMonitorTest {
         debouncer.onNetworkChanged(NetworkSnapshot("2|蜂窝网络|rmnet_data0|10.1.2.3", "蜂窝网络"))
         delay(200)
         assertEquals(2, fired.size)
+        org.junit.Assert.assertTrue(fired[1].afterDrop)
+    }
+
+    @Test
+    fun isPhysicalUplinkRejectsNumericTablesAndTetherIfaces() {
+        org.junit.Assert.assertTrue(com.mihomo.tproxy.core.NetworkRecovery.isPhysicalUplink("wlan0"))
+        org.junit.Assert.assertTrue(com.mihomo.tproxy.core.NetworkRecovery.isPhysicalUplink("rmnet_data3"))
+        org.junit.Assert.assertFalse(com.mihomo.tproxy.core.NetworkRecovery.isPhysicalUplink("1024"))
+        org.junit.Assert.assertFalse(com.mihomo.tproxy.core.NetworkRecovery.isPhysicalUplink("mihomo0"))
+        org.junit.Assert.assertFalse(com.mihomo.tproxy.core.NetworkRecovery.isPhysicalUplink("swlan0"))
+        org.junit.Assert.assertFalse(com.mihomo.tproxy.core.NetworkRecovery.isPhysicalUplink("rndis0"))
+        org.junit.Assert.assertFalse(com.mihomo.tproxy.core.NetworkRecovery.isPhysicalUplink("tun0"))
     }
 
     @Test

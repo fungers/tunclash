@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Dns
@@ -70,9 +71,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.HandoffNotifier
+import com.mihomo.tproxy.HandoffOverlay
+import com.mihomo.tproxy.core.BackgroundKeepAlive
 import com.mihomo.tproxy.core.WifiPolicy
 import com.mihomo.tproxy.core.AutomationGate
 import com.mihomo.tproxy.vm.SettingsViewModel
@@ -119,10 +123,21 @@ fun SettingsScreen(
         }
     }
     var hasNotifPerm by remember { mutableStateOf(HandoffNotifier.hasPermission(ctx)) }
+    var canPromoted by remember { mutableStateOf(HandoffNotifier.canPostPromoted(ctx)) }
+    var canOverlay by remember { mutableStateOf(BackgroundKeepAlive.canDrawOverlays(ctx)) }
+    var batteryUnrestricted by remember { mutableStateOf(BackgroundKeepAlive.isIgnoringBatteryOptimizations(ctx)) }
+    LifecycleResumeEffect(ctx) {
+        hasNotifPerm = HandoffNotifier.hasPermission(ctx)
+        canPromoted = HandoffNotifier.canPostPromoted(ctx)
+        canOverlay = BackgroundKeepAlive.canDrawOverlays(ctx)
+        batteryUnrestricted = BackgroundKeepAlive.isIgnoringBatteryOptimizations(ctx)
+        onPauseOrDispose {}
+    }
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotifPerm = granted || HandoffNotifier.hasPermission(ctx)
+        canPromoted = HandoffNotifier.canPostPromoted(ctx)
         if (hasNotifPerm) HandoffNotifier.ensureChannel(ctx)
     }
     val uriHandler = LocalUriHandler.current
@@ -451,27 +466,60 @@ fun SettingsScreen(
                 onClick = { dialog = "mtu" }
             )
             ExpressiveListItem(
-                title = "后台切网提醒",
+                title = "切网提醒（流体云 / 悬浮胶囊）",
                 subtitle = when {
-                    !s.notifyNetworkSwitch -> "仅在应用前台展示悬浮提示"
-                    hasNotifPerm -> "后台切换 Wi-Fi / 5G 自动弹出 4 秒轻提示"
-                    else -> "未授予系统通知权限 · 点击此处授权"
+                    !s.notifyNetworkSwitch -> "已关闭 · 仅在应用前台展示提示"
+                    canPromoted && hasNotifPerm -> "已自动适配系统流体云 / 实时胶囊（4 秒自动消失）"
+                    canPromoted -> "支持系统流体云 · 点此授予通知权限"
+                    canOverlay -> "已自动适配顶部悬浮胶囊（3 秒不可点击穿透）"
+                    hasNotifPerm -> "系统轻通知 · 点此授予悬浮窗可升级顶部胶囊"
+                    else -> "未授予通知 / 悬浮窗权限 · 点此授权"
                 },
                 leadingIcon = Icons.Rounded.NotificationsActive,
                 position = ExpressiveItemPosition.MIDDLE,
-                onClick = if (s.notifyNetworkSwitch && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
-                } else null,
-                trailing = {
-                    ExpressiveSwitch(
-                        checked = s.notifyNetworkSwitch,
-                        onCheckedChange = { on ->
-                            vm.setNotifyNetworkSwitch(on)
-                            if (on && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                onClick = if (s.notifyNetworkSwitch) {
+                    {
+                        when {
+                            !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
                                 notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            !canPromoted && !canOverlay ->
+                                BackgroundKeepAlive.openOverlayPermissionSettings(ctx)
+                            else -> {
+                                val demo = "已切换至 5G · 已秒速重连"
+                                if (canPromoted && hasNotifPerm) {
+                                    HandoffNotifier.show(ctx, demo)
+                                } else if (!HandoffOverlay.show(ctx, demo)) {
+                                    HandoffNotifier.show(ctx, demo)
+                                }
                             }
                         }
-                    )
+                    }
+                } else null,
+                trailing = {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        if (s.notifyNetworkSwitch && (hasNotifPerm || canOverlay)) {
+                            TextButton(onClick = {
+                                val demo = "已切换至 5G · 已秒速重连"
+                                if (canPromoted && hasNotifPerm) {
+                                    HandoffNotifier.show(ctx, demo)
+                                } else if (!HandoffOverlay.show(ctx, demo)) {
+                                    HandoffNotifier.show(ctx, demo)
+                                }
+                            }) { Text("预览") }
+                        }
+                        ExpressiveSwitch(
+                            checked = s.notifyNetworkSwitch,
+                            onCheckedChange = { on ->
+                                vm.setNotifyNetworkSwitch(on)
+                                if (on && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                    notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                }
+                            }
+                        )
+                    }
                 }
             )
             ExpressiveListItem(
@@ -559,6 +607,36 @@ fun SettingsScreen(
                     ExpressiveSwitch(
                         checked = s.bootStart,
                         onCheckedChange = { vm.setBootStart(it) }
+                    )
+                }
+            )
+            ExpressiveListItem(
+                title = "后台电池无限制",
+                subtitle = if (batteryUnrestricted) {
+                    "已允许后台无限制运行 · 切网守护不易被冻结"
+                } else {
+                    "当前受系统省电限制 · 点此设为无限制并 Root 加固"
+                },
+                leadingIcon = Icons.Rounded.BatteryChargingFull,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = {
+                    if (!batteryUnrestricted) {
+                        BackgroundKeepAlive.requestIgnoreBatteryOptimizations(ctx)
+                        vm.boostBackgroundKeepAlive(includeDeviceIdle = true) { ok ->
+                            batteryUnrestricted = BackgroundKeepAlive.isIgnoringBatteryOptimizations(ctx)
+                            if (ok) vm.emitMessage("已通过 Root 加入后台运行白名单")
+                        }
+                    } else {
+                        vm.boostBackgroundKeepAlive(includeDeviceIdle = false) { ok ->
+                            vm.emitMessage(if (ok) "后台保活策略已加固" else "已开启后台电池无限制")
+                        }
+                    }
+                },
+                trailing = {
+                    TonalBadge(
+                        text = if (batteryUnrestricted) "无限制" else "受限",
+                        containerColor = if (batteryUnrestricted) status.okContainer else status.warnContainer,
+                        contentColor = if (batteryUnrestricted) status.onOkContainer else status.onWarnContainer
                     )
                 }
             )

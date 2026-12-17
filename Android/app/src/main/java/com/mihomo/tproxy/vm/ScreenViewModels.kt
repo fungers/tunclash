@@ -233,6 +233,8 @@ class SettingsViewModel(
         )
     }
     fun setNotifyNetworkSwitch(enabled: Boolean) = coreRepo.setNotifyNetworkSwitch(enabled)
+    fun boostBackgroundKeepAlive(includeDeviceIdle: Boolean = false, onDone: (Boolean) -> Unit = {}) =
+        coreRepo.boostBackgroundKeepAlive(includeDeviceIdle, onDone)
     fun checkCoreUpdate() = coreRepo.checkCoreUpdate()
     fun updateCore() = coreRepo.updateCore()
     fun checkAppUpdate() = coreRepo.checkAppUpdate()

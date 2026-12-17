@@ -375,7 +375,33 @@ rules:
         assertTrue(out.contains("health-check: { enable: true, url: \"https://www.gstatic.com/generate_204\", interval: 300 , lazy: true }"))
         val psnSection = out.substringAfter("proxy-server-nameserver:").substringBefore("direct-nameserver:")
         assertFalse(psnSection.contains("dns.alidns.com"))
-        assertTrue(psnSection.contains("223.5.5.5"))
+        assertTrue(psnSection.contains("223.5.5.5#disable-ipv6=true"))
+        assertTrue(out.contains("routing-mark: 16777216"))
+        assertTrue(out.contains("auto-detect-interface: false"))
+        assertTrue(out.contains("find-process-mode: always"))
+        assertTrue(out.contains("223.5.5.5#DIRECT&disable-ipv6=true"))
+    }
+
+    @Test
+    fun stripsDocumentDelimitersAndExtraManagedKeys() {
+        val raw = """
+---
+authentication:
+  - "user:pass"
+iptables:
+  enable: false
+proxies:
+  - { name: "HK 01", type: ss, server: hk.example.com, port: 443, cipher: aes-128-gcm, password: p }
+rules:
+  - MATCH,DIRECT
+...
+""".trimIndent()
+        val out = ConfigComposer.compose(raw, settings.copy(ipv6 = true))
+        assertFalse(out.contains("authentication:"))
+        assertFalse(out.contains("iptables:"))
+        assertFalse(out.lines().any { it.trim() == "---" || it.trim() == "..." })
+        assertTrue(out.contains("223.5.5.5#DIRECT"))
+        assertFalse(out.contains("disable-ipv6=true"))
     }
 
     @Test

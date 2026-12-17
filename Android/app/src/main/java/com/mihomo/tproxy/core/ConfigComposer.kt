@@ -74,15 +74,38 @@ object ConfigComposer {
      */
     private val TETHER_EXCLUDE_UIDS = setOf(1052, 1073)
 
+    private val PURE_IP_DOMESTIC_DNS = listOf("223.5.5.5", "119.29.29.29")
+    private val DOMESTIC_POLICY_DNS = listOf("https://dns.alidns.com/dns-query", "223.5.5.5", "119.29.29.29")
+
+    /**
+     * Pins built-in domestic resolvers to DIRECT so domestic DNS never loops through
+     * a proxy in global mode or third-party rule sets, and disables AAAA lookups when
+     * IPv6 proxy is off so IPv4-only links never dial unreachable IPv6 addresses.
+     */
+    private fun tagDomesticDns(servers: List<String>, ipv6: Boolean, pinDirect: Boolean): List<String> {
+        val params = buildList {
+            if (pinDirect) add("DIRECT")
+            if (!ipv6) add("disable-ipv6=true")
+        }
+        if (params.isEmpty()) return servers
+        val suffix = "#" + params.joinToString("&")
+        return servers.map { s -> if ('#' in s) s else s + suffix }
+    }
+
     private fun dnsServers(s: ProxySettings): List<String> {
         val primary = when (s.dnsPreset) {
             "google" -> listOf("https://8.8.8.8/dns-query", "8.8.8.8")
             "cf" -> listOf("https://1.1.1.1/dns-query", "1.1.1.1")
             "custom" -> s.customDns.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
-                .ifEmpty { listOf("https://dns.alidns.com/dns-query") }
-            else -> listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query")
+                .ifEmpty { tagDomesticDns(listOf("https://dns.alidns.com/dns-query"), s.ipv6, pinDirect = true) }
+            else -> tagDomesticDns(
+                listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"),
+                s.ipv6,
+                pinDirect = true
+            )
         }
-        return (primary + listOf("https://dns.alidns.com/dns-query", "223.5.5.5", "119.29.29.29")).distinct()
+        val domesticFallback = tagDomesticDns(DOMESTIC_POLICY_DNS, s.ipv6, pinDirect = true)
+        return (primary + domesticFallback).distinct()
     }
 
     private fun header(s: ProxySettings, uplinkInterface: String = ""): String {
@@ -108,11 +131,15 @@ object ConfigComposer {
         // from doubling DNS queries with unused AAAA lookups; TUN stays dual-stack with
         // IP-CIDR6,::/0,REJECT so app IPv6 doesn't leak and IMS/VoLTE stays untouched.
         b.append("ipv6: ").append(s.ipv6).append("\n")
+        // Bit 24 (0x1000000) sits cleanly above Android Netd's fwmark bits (0..19) and below
+        // ADBlocker's marks (bits 26..27); paired with ctl.sh pref 8920 bypass it guarantees
+        // mihomo's own sockets never loop back into mihomo0 even while offline / switching.
+        b.append("routing-mark: 16777216\n")
         b.append("unified-delay: true\n")
         b.append("tcp-concurrent: true\n")
         b.append("keep-alive-idle: 15\n")
         b.append("keep-alive-interval: 15\n")
-        b.append("find-process-mode: strict\n")
+        b.append("find-process-mode: always\n")
         b.append("external-controller: 127.0.0.1:9090\n")
         b.append("secret: ").append(Yaml.quote(s.secret)).append("\n")
         b.append("geodata-mode: false\n")
@@ -139,7 +166,10 @@ object ConfigComposer {
         b.append("  device: mihomo0\n")
         b.append("  ipv6: true\n")
         b.append("  auto-route: true\n")
-        b.append("  auto-detect-interface: true\n")
+        // App NetworkMonitor + ctl.sh netwatch pin the live Android default uplink explicitly;
+        // sing-tun's built-in netlink monitor misreads Android Netd policy routing and flips
+        // onto IPv6-only VoLTE/IMS interfaces (rmnet_data0/1/2), cancelling in-flight DNS/TCP.
+        b.append("  auto-detect-interface: false\n")
         b.append("  dns-hijack:\n    - any:53\n")
         if (s.perAppEnabled && s.perAppWhitelist) {
             b.append("  include-uid:\n")
@@ -175,16 +205,22 @@ object ConfigComposer {
             "+.srv.nintendo.net", "+.stun.playstation.net", "xbox.*.microsoft.com",
             "+.battlenet.com.cn", "+.wotgame.cn", "+.stun.*"
         ).forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
-        b.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        val pureIpDns = tagDomesticDns(PURE_IP_DOMESTIC_DNS, s.ipv6, pinDirect = false)
+        b.append("  default-nameserver:\n")
+        pureIpDns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
         // Pure-IP resolvers avoid DoH bootstrap round-trips and cellular UDP/TLS bursts
         // when switching subscriptions on 5G networks.
-        b.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
-        b.append("  direct-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  proxy-server-nameserver:\n")
+        pureIpDns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+        b.append("  direct-nameserver:\n")
+        pureIpDns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
         b.append("  direct-nameserver-follow-policy: false\n")
         b.append("  nameserver:\n")
         dns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+        val cnPolicyDns = tagDomesticDns(DOMESTIC_POLICY_DNS, s.ipv6, pinDirect = true)
+            .joinToString(", ") { Yaml.quote(it) }
         b.append("  nameserver-policy:\n")
-        b.append("    \"geosite:cn,private\": [\"https://dns.alidns.com/dns-query\", \"223.5.5.5\", \"119.29.29.29\"]\n")
+        b.append("    \"geosite:cn,private\": [").append(cnPolicyDns).append("]\n")
         return b.toString()
     }
 

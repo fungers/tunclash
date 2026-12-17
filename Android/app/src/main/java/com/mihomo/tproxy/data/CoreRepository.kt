@@ -3,7 +3,9 @@ package com.mihomo.tproxy.data
 import android.app.Application
 import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.HandoffNotifier
+import com.mihomo.tproxy.HandoffOverlay
 import com.mihomo.tproxy.core.AppInventory
+import com.mihomo.tproxy.core.BackgroundKeepAlive
 import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.core.CoreManager
 import com.mihomo.tproxy.core.CoreUpdater
@@ -400,6 +402,9 @@ class CoreRepository(
         }
         val msg = "网络切换后代理无法恢复 · 已停止代理并恢复直连"
         emitMessage(msg)
+        if (!isForeground && !(HandoffNotifier.canPostPromoted(app) && HandoffNotifier.hasPermission(app)) && HandoffOverlay.canDraw(app)) {
+            HandoffOverlay.show(app, msg, critical = true)
+        }
         HandoffNotifier.show(app, msg, critical = true)
         checkOutboundIp(delayMs = 300L)
     }
@@ -423,7 +428,14 @@ class CoreRepository(
         }
         // Same physical interface (e.g. Wi-Fi AP switch / DHCP renew / brief drop) still
         // invalidates existing TCP/UDP sockets even though interface-name did not change.
-        val sameInterfaceChange = interfaceName.isNotBlank() && interfaceName == lastHandledInterface
+        val uplinkToken = if (interfaceName.isNotBlank() && effectiveSnapshot.ipv4.isNotBlank()) {
+            "$interfaceName|${effectiveSnapshot.ipv4}"
+        } else {
+            ""
+        }
+        val lastHandledToken = core.readLastUplinkToken()
+        val sameInterfaceChange = effectiveSnapshot.afterDrop ||
+            (interfaceName.isNotBlank() && interfaceName == lastHandledInterface)
         // Only allow targeted QUIC soft-reload when no config write is currently in progress.
         val lockedForReload = engineMutex.tryLock()
         val res = try {
@@ -432,12 +444,15 @@ class CoreRepository(
                 transportLabel = transportLabel,
                 interfaceName = interfaceName,
                 forceFlush = sameInterfaceChange,
-                softReloadPath = if (lockedForReload) CoreManager.CONFIG else ""
+                softReloadPath = if (lockedForReload) CoreManager.CONFIG else "",
+                lastHandledToken = lastHandledToken,
+                uplinkToken = uplinkToken
             )
         } finally {
             if (lockedForReload) engineMutex.unlock()
         }
         if (interfaceName.isNotBlank()) lastHandledInterface = interfaceName
+        if (uplinkToken.isNotBlank()) core.writeLastUplinkToken(uplinkToken)
         applyNetworkPolicy(effectiveSnapshot)
         refreshProxies()
         refreshConnections()
@@ -467,7 +482,12 @@ class CoreRepository(
                 _coreState.update { if (it.lastNetworkEvent == msg) it.copy(lastNetworkEvent = "") else it }
             }
         } else if (settingsRepo.settings.value.notifyNetworkSwitch) {
-            HandoffNotifier.show(app, msg)
+            val useNativeIsland = HandoffNotifier.canPostPromoted(app) && HandoffNotifier.hasPermission(app)
+            if (useNativeIsland) {
+                HandoffNotifier.show(app, msg)
+            } else if (!HandoffOverlay.show(app, msg)) {
+                HandoffNotifier.show(app, msg)
+            }
         }
         checkOutboundIp()
     }
@@ -476,7 +496,13 @@ class CoreRepository(
         scope.launch {
             settingsRepo.updateSettings(settingsRepo.settings.value.copy(notifyNetworkSwitch = enabled))
             core.syncNotifyFlag(enabled)
-            emitMessage(if (enabled) "已开启后台切网提醒" else "已关闭后台切网提醒")
+        }
+    }
+
+    fun boostBackgroundKeepAlive(includeDeviceIdle: Boolean = false, onDone: (Boolean) -> Unit = {}) {
+        scope.launch {
+            val ok = BackgroundKeepAlive.applyRootBackgroundAllow(app, includeDeviceIdle = includeDeviceIdle)
+            withContext(Dispatchers.Main) { onDone(ok) }
         }
     }
 
@@ -496,8 +522,12 @@ class CoreRepository(
             // The TUN device disappears with the process, but its policy rules do not.
             // Left alone they blackhole every packet, so restore direct networking.
             core.cleanupStaleRouting()
+            val crashMsg = "内核异常退出 · 已恢复直连，可重新开启代理"
             emitMessage("内核异常退出，已恢复直连")
-            HandoffNotifier.show(app, "内核异常退出 · 已恢复直连，可重新开启代理", critical = true)
+            if (!isForeground && !(HandoffNotifier.canPostPromoted(app) && HandoffNotifier.hasPermission(app)) && HandoffOverlay.canDraw(app)) {
+                HandoffOverlay.show(app, crashMsg, critical = true)
+            }
+            HandoffNotifier.show(app, crashMsg, critical = true)
         }
         val startedAt = when {
             !running -> 0L
@@ -1463,6 +1493,28 @@ class CoreRepository(
                 add("策略规则数（table 2022）" to kv["rules"].orEmpty())
                 add("路由数（table 2022）" to kv["routes"].orEmpty())
                 add("其它 TUN 设备" to kv["tun"].orEmpty().ifBlank { "无" })
+                add(
+                    "后台电池策略" to if (BackgroundKeepAlive.isIgnoringBatteryOptimizations(app)) {
+                        "无限制（推荐）"
+                    } else {
+                        "受系统省电限制（建议设为无限制）"
+                    }
+                )
+                val handoffOn = settingsRepo.settings.value.notifyNetworkSwitch
+                add(
+                    "切网提醒通道" to when {
+                        !handoffOn -> "已关闭"
+                        HandoffNotifier.canPostPromoted(app) && HandoffNotifier.hasPermission(app) ->
+                            "自动适配 · 系统流体云 / 实时胶囊"
+                        HandoffNotifier.canPostPromoted(app) ->
+                            "支持流体云 · 待授予系统通知权限"
+                        BackgroundKeepAlive.canDrawOverlays(app) ->
+                            "自动适配 · 跨应用悬浮胶囊"
+                        HandoffNotifier.hasPermission(app) ->
+                            "系统轻通知（授予悬浮窗可升级顶部胶囊）"
+                        else -> "缺少通知 / 悬浮窗权限"
+                    }
+                )
                 add("内核日志大小" to (kv["logkb"]?.toLongOrNull()?.let { "${it} KB" } ?: "-"))
                 add("回滚备份" to if (kv["backup"] == "yes") "已保留" else "无")
                 add("ctl.sh 校验值" to kv["ctl"].orEmpty())
@@ -1712,12 +1764,70 @@ class CoreRepository(
         }
     }
 
+    private val uidAppCache = java.util.concurrent.ConcurrentHashMap<Int, Pair<String, String>>()
+    private val pkgLabelCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+    @Volatile private var ensuredFindProcess = false
+
+    private fun appLabelForPackage(pkg: String): String {
+        if (pkg.isBlank()) return ""
+        pkgLabelCache[pkg]?.let { return it }
+        val label = runCatching {
+            val pm = app.packageManager
+            pm.getApplicationLabel(pm.getApplicationInfo(pkg, 0)).toString().trim()
+        }.getOrDefault("")
+        if (pkgLabelCache.size > 512) pkgLabelCache.clear()
+        pkgLabelCache[pkg] = label
+        return label
+    }
+
+    private fun resolveConnectionApp(uid: Int?, packageName: String): Pair<String, String> {
+        if (packageName.isNotBlank()) {
+            return packageName to appLabelForPackage(packageName)
+        }
+        if (uid == null || uid <= 0) return "" to ""
+        uidAppCache[uid]?.let { return it }
+        val resolved: Pair<String, String> = when (uid) {
+            1000 -> "" to "Android 系统"
+            1001 -> "" to "电话服务"
+            1051 -> "" to "系统 DNS"
+            1052 -> "" to "热点 DNS"
+            1073 -> "" to "系统网络"
+            2000 -> "" to "ADB Shell"
+            else -> {
+                val pm = app.packageManager
+                val userId = uid / 100_000
+                val pkgs = runCatching { pm.getPackagesForUid(uid) }.getOrNull()
+                    ?: if (userId > 0) runCatching { pm.getPackagesForUid(uid % 100_000) }.getOrNull() else null
+                val pkg = pkgs?.firstOrNull().orEmpty()
+                if (pkg.isNotBlank()) {
+                    val baseLabel = appLabelForPackage(pkg)
+                    val finalLabel = if (userId > 0 && baseLabel.isNotBlank()) "$baseLabel (分身)" else baseLabel
+                    pkg to finalLabel
+                } else {
+                    "" to ""
+                }
+            }
+        }
+        if (uidAppCache.size > 512) uidAppCache.clear()
+        uidAppCache[uid] = resolved
+        return resolved
+    }
+
     fun refreshConnections() {
+        if (!ensuredFindProcess && _coreState.value.coreRunning) {
+            val cur = api.configs()?.optString("find-process-mode").orEmpty()
+            if (cur.isNotBlank()) {
+                if (!cur.equals("always", ignoreCase = true)) {
+                    api.setFindProcessMode("always")
+                }
+                ensuredFindProcess = true
+            }
+        }
         val j = api.connections() ?: return
         val fallbackMem = if (j.optLong("memory", 0L) > 0L) 0L else {
             _connectionsState.value.memoryBytes.takeIf { it > 0L } ?: api.memoryInUseBytes()
         }
-        _connectionsState.value = parseConnectionsSnapshot(j, fallbackMem)
+        _connectionsState.value = parseConnectionsSnapshot(j, fallbackMem, ::resolveConnectionApp)
     }
 
     fun closeConnection(id: String) {

@@ -135,6 +135,9 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
     fun setMode(mode: String): Boolean =
         request("PATCH", "/configs", "{\"mode\":\"" + mode + "\"}")
 
+    fun setFindProcessMode(mode: String): Boolean =
+        request("PATCH", "/configs", "{\"find-process-mode\":\"" + esc(mode) + "\"}")
+
     /** Forces Mihomo's outbound dialer onto the new physical uplink interface immediately. */
     fun setInterfaceName(iface: String): Boolean =
         request("PATCH", "/configs", "{\"interface-name\":\"" + esc(iface) + "\"}")
