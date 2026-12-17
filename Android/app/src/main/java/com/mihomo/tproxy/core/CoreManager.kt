@@ -30,7 +30,7 @@ class CoreManager(private val ctx: Context) {
         const val VERSION_PREV = "$DIR/.version.prev"
 
         /** Last resort only: the real number is read from the binary or assets/core.version. */
-        const val BUNDLED_FALLBACK = "1.19.32"
+        const val BUNDLED_FALLBACK = "1.19.35"
 
         const val BOOT_SCRIPT = "/data/adb/service.d/99-mihomo-tproxy.sh"
 

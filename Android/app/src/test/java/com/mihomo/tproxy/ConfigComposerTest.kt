@@ -355,6 +355,30 @@ proxies:
     }
 
     @Test
+    fun composeEmbedsUplinkInterfaceTamesLazyProbesAndUsesPureIpProxyDns() {
+        val raw = """
+proxy-providers:
+  remote_provider: { type: http, path: ./proxies/remote_provider.yml, url: "https://example.com/sub", health-check: { enable: true, url: "https://www.gstatic.com/generate_204", interval: 300 } }
+proxies:
+  - { name: "HK 01", type: vless, server: hk.example.com, port: 443, uuid: 1111 }
+proxy-groups:
+  - { name: "🚀 节点选择", type: select, proxies: ["⚡ 自动选择", "HK 01"] }
+  - { name: "⚡ 自动选择", type: url-test, proxies: ["HK 01"], interval: 300, lazy: false }
+rules:
+  - MATCH,🚀 节点选择
+""".trimIndent()
+        val out = ConfigComposer.compose(raw, settings.copy(ipv6 = false), uplinkInterface = "rmnet_data3")
+        assertTrue(out.contains("interface-name: \"rmnet_data3\""))
+        assertTrue(out.contains("ipv6: false"))
+        assertFalse(out.contains("lazy: false"))
+        assertTrue(out.contains("lazy: true"))
+        assertTrue(out.contains("health-check: { enable: true, url: \"https://www.gstatic.com/generate_204\", interval: 300 , lazy: true }"))
+        val psnSection = out.substringAfter("proxy-server-nameserver:").substringBefore("direct-nameserver:")
+        assertFalse(psnSection.contains("dns.alidns.com"))
+        assertTrue(psnSection.contains("223.5.5.5"))
+    }
+
+    @Test
     fun toProbeConfigDisablesTunAndUsesIsolatedControllerPort() {
         val base = ConfigComposer.compose(links, settings)
         val probe = ConfigComposer.toProbeConfig(base, settings, controllerPort = 19090, dnsPort = 11053)

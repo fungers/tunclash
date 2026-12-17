@@ -1,5 +1,17 @@
 # Changelog
 
+## v1.7.7
+
+**彻底修复来回切换订阅后节点域名解析超时（`dns resolve failed`）导致断网的问题**
+
+- **启动与切订阅时直接写入当前有效物理上网网卡**：生成 `config.yaml` 与 `probe.yaml` 时将校验通过的物理上网网卡（如 `wlan0`/`rmnet_data3`，严格排除 VoLTE/IMS 受限网卡）写入 `interface-name`，消除 `PUT /configs` 热重载期间网卡归空导致的解析卡死窗口
+- **大幅削减切订阅时的并发 DNS 风暴**：
+  - 将内置与导入订阅里的 `lazy: false` 以及未声明 `lazy` 的 `proxy-providers` `health-check` 统一调整为 `lazy: true`（按需测速），避免百余节点订阅在切订阅瞬间同时发出数百次并发 DNS 与 TLS 探测把蜂窝网络出口打爆限流
+  - `proxy-server-nameserver` 与 `direct-nameserver` 精简为纯 IP 解析器（`223.5.5.5` / `119.29.29.29`），去掉 DoH 启动套娃；关闭 IPv6 时同步将顶层 `ipv6` 设为 `false`，避免为每个节点多发一倍无用 AAAA 查询（TUN 依然保持双栈规则拦截，不影响 VoLTE/IMS）
+- **加固切订阅热重载时序与防抖**：
+  - 来回连续点击切换订阅时 UI 依然 0ms 秒刷新，后台内核重载防抖 400ms 仅对最终选定订阅执行一次
+  - 恢复热重载 1000ms 稳态等待，移除多余的 `PATCH /configs` 与 `flushDnsCache` 二次冲击，切完订阅立刻畅通不断网
+
 ## v1.7.6
 
 **离线节点列表、关代理按需无 TUN 真测速 & 切节点/切订阅秒刷新**

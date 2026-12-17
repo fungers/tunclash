@@ -547,10 +547,16 @@ class CoreRepository(
         api.setInterfaceName(uplink)
     }
 
+    /** Returns the current validated internet-capable physical uplink (never IMS/VoLTE), or "". */
+    private fun currentValidUplink(): String {
+        val uplink = NetworkRecovery.currentUplinkInterface(app)
+        return if (NetworkRecovery.isPhysicalUplink(uplink)) uplink else ""
+    }
+
     /** Same, but without relying on a controller config snapshot (used right after start/reload). */
     private fun bindPhysicalUplink(): Boolean {
-        val uplink = NetworkRecovery.currentUplinkInterface(app)
-        if (!NetworkRecovery.isPhysicalUplink(uplink)) return false
+        val uplink = currentValidUplink()
+        if (uplink.isBlank()) return false
         return api.setInterfaceName(uplink)
     }
 
@@ -623,7 +629,8 @@ class CoreRepository(
     private suspend fun startEngineLocked(): Boolean {
         if (api.version() == null && !core.status()) {
             cancelOfflineProbeLocked()
-            val yaml = profileRepo.composeActive(::resolveUids)
+            val uplink = currentValidUplink()
+            val yaml = profileRepo.composeActive(::resolveUids, uplinkInterface = uplink)
             if (!writeValidated(yaml)) return false
             val r = core.start()
             if (!r.ok) {
@@ -886,7 +893,8 @@ class CoreRepository(
         }
         // Validate the candidate itself. Persisting first would allow a bad rule
         // or broken profile to poison the next cold start even after a rollback.
-        val yaml = profileRepo.composeActive(s, ::resolveUids)
+        val uplink = currentValidUplink()
+        val yaml = profileRepo.composeActive(s, ::resolveUids, uplinkInterface = uplink)
         if (!writeValidated(yaml)) return@withLock false
         if (!running) {
             settingsRepo.updateSettings(s)
@@ -975,7 +983,7 @@ class CoreRepository(
         } else {
             emptyMap()
         }
-        val yaml = profileRepo.composeActive(settingsRepo.settings.value) { emptySet() }
+        val yaml = profileRepo.composeActive(settingsRepo.settings.value, { emptySet() })
         val saved = settingsRepo.savedSelections(activeId)
         val preview = ConfigComposer.parseProxiesPreview(
             yaml = yaml,
@@ -1035,9 +1043,15 @@ class CoreRepository(
         probeIdleJob?.cancel()
         probeIdleJob = null
         val settings = settingsRepo.settings.value
-        val rawYaml = profileRepo.composeActive(settings) { emptySet() }
-        val probeYaml = ConfigComposer.toProbeConfig(rawYaml, settings, CoreManager.PROBE_PORT)
-        val digest = "${settingsRepo.activeId.value}:${probeYaml.length}:${probeYaml.hashCode()}"
+        val uplink = currentValidUplink()
+        val rawYaml = profileRepo.composeActive(settings, { emptySet() }, uplinkInterface = uplink)
+        val probeYaml = ConfigComposer.toProbeConfig(
+            rawYaml,
+            settings,
+            CoreManager.PROBE_PORT,
+            uplinkInterface = uplink
+        )
+        val digest = "${settingsRepo.activeId.value}:${uplink}:${probeYaml.length}:${probeYaml.hashCode()}"
         probeApi.secret = api.secret.ifBlank { settingsRepo.secret }
         if (probeApi.version() != null && probeConfigDigest == digest) {
             val uplink = NetworkRecovery.currentUplinkInterface(app)
@@ -1118,6 +1132,12 @@ class CoreRepository(
         scope.launch {
             loadOfflineProxies(preserveDelays = false)
             val name = settingsRepo.profile(id)?.name ?: ""
+            // Debounce rapid back-and-forth subscription taps while running so the core only
+            // reloads once for the user's final choice instead of stacking multiple reloads/DNS bursts.
+            if (_coreState.value.coreRunning || api.version() != null) {
+                delay(400L)
+                if (switchSeq != profileSwitchSeq.get()) return@launch
+            }
             engineMutex.withLock {
                 if (switchSeq != profileSwitchSeq.get()) return@withLock
                 cancelOfflineProbeLocked()
@@ -1129,7 +1149,8 @@ class CoreRepository(
                 }
                 _coreState.update { it.copy(busy = true) }
                 try {
-                    val yaml = profileRepo.composeActive(::resolveUids)
+                    val uplink = currentValidUplink()
+                    val yaml = profileRepo.composeActive(::resolveUids, uplinkInterface = uplink)
                     if (!writeValidated(yaml)) {
                         settingsRepo.setActiveId(prevActiveId)
                         loadOfflineProxies(preserveDelays = false)
@@ -1138,10 +1159,9 @@ class CoreRepository(
                     }
                     val reloaded = api.reloadConfig(CoreManager.CONFIG)
                     if (reloaded) {
-                        for (i in 0 until 12) {
-                            delay(100)
-                            if (core.isTunHealthy()) break
-                        }
+                        // Give sing-tun / providers time to settle before touching /configs again;
+                        // patching mid-init causes interface-name/TUN races and DNS stalls.
+                        delay(1000L)
                     }
                     if (!reloaded || !core.isTunHealthy()) {
                         expectingStop = true
@@ -1156,14 +1176,15 @@ class CoreRepository(
                     } else {
                         settingsRepo.setPaused(false)
                         core.clearPauseFlag()
-                        // Reload path clears interface-name; re-pin it before reporting success.
                         core.syncTetherBypass()
-                        bindPhysicalUplink()
+                        val liveCfg = api.configs()
+                        if (uplink.isNotBlank() && liveCfg?.optString("interface-name").orEmpty() != uplink) {
+                            api.setInterfaceName(uplink)
+                        }
                         val mode = desiredMode()
                         applySavedSelectionsTo(api, id, mode)
                         api.closeAllConnections()
-                        api.flushDnsCache()
-                        val modeApplied = api.setMode(mode)
+                        val modeApplied = if (liveCfg?.optString("mode") == mode) true else api.setMode(mode)
                         if (modeApplied) _coreState.update { it.copy(mode = mode, paused = false) }
                     }
                     lastIpNodeKey = ""
@@ -1171,7 +1192,7 @@ class CoreRepository(
                     _outboundIpState.value = OutboundIpState(loading = true, viaProxy = modeNow != "direct")
                     if (switchSeq == profileSwitchSeq.get()) {
                         refreshProxies(expectedProfileSeq = switchSeq)
-                        checkOutboundIp(delayMs = 120L)
+                        checkOutboundIp(delayMs = 150L)
                         emitMessage("已切换到「$name」· ${_proxiesState.value.nodes.size} 个节点")
                     }
                 } finally {

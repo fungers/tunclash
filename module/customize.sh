@@ -11,7 +11,7 @@ ui_print "****************************************"
 DIR=/data/adb/mihomo_tproxy
 # written by scripts/fetch-deps.sh, so the module never carries a stale number
 CORE_VER=$(cat "$MODPATH/core.version" 2>/dev/null | tr -d '\r')
-[ -z "$CORE_VER" ] && CORE_VER="1.19.32"
+[ -z "$CORE_VER" ] && CORE_VER="1.19.35"
 
 mkdir -p $DIR/bin $DIR/logs $DIR/run $DIR/data
 if [ -x $DIR/bin/mihomo ] && [ -f $DIR/.version ]; then

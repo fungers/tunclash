@@ -57,21 +57,28 @@ class ProfileRepository(
         if (changed) settingsRepo.replaceProfiles(fixed)
     }
 
-    fun composeActive(resolveUids: (Set<String>) -> Set<Int>): String =
-        composeActive(settingsRepo.settings.value, resolveUids)
+    fun composeActive(
+        resolveUids: (Set<String>) -> Set<Int>,
+        uplinkInterface: String = ""
+    ): String = composeActive(settingsRepo.settings.value, resolveUids, uplinkInterface)
 
     /** Composes a candidate without requiring it to be persisted first. */
-    fun composeActive(candidate: ProxySettings, resolveUids: (Set<String>) -> Set<Int>): String {
+    fun composeActive(
+        candidate: ProxySettings,
+        resolveUids: (Set<String>) -> Set<Int>,
+        uplinkInterface: String = ""
+    ): String {
         val raw = candidate
         val s = if (raw.perAppEnabled) raw.copy(perAppUids = resolveUids(raw.perAppPackages)) else raw
         val p = settingsRepo.profile(settingsRepo.activeId.value)
         return when {
-            p == null -> ConfigComposer.defaultConfig(s)
+            p == null -> ConfigComposer.defaultConfig(s, uplinkInterface)
             p.isMerge -> ConfigComposer.merge(
                 settingsRepo.profiles.value.filter { !it.isMerge && it.content.isNotBlank() }.map { it.content },
-                s
+                s,
+                uplinkInterface
             )
-            else -> ConfigComposer.compose(p.content, s)
+            else -> ConfigComposer.compose(p.content, s, uplinkInterface)
         }
     }
 

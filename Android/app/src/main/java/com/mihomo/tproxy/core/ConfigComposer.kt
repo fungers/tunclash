@@ -85,7 +85,7 @@ object ConfigComposer {
         return (primary + listOf("https://dns.alidns.com/dns-query", "223.5.5.5", "119.29.29.29")).distinct()
     }
 
-    private fun header(s: ProxySettings): String {
+    private fun header(s: ProxySettings, uplinkInterface: String = ""): String {
         val dns = dnsServers(s)
         val b = StringBuilder()
         // Marker read by module/gen.sh: the WebUI must not silently drop App rules.
@@ -93,15 +93,21 @@ object ConfigComposer {
         b.append("mixed-port: 7890\n")
         b.append("allow-lan: false\n")
         b.append("bind-address: 127.0.0.1\n")
+        if (uplinkInterface.isNotBlank()) {
+            // Pin the validated physical uplink from millisecond 0 so PUT /configs reloads
+            // never drop interface-name to "" and trigger a 10s DNS resolution stall.
+            b.append("interface-name: ").append(Yaml.quote(uplinkInterface)).append("\n")
+        }
         val cfgMode = when (s.mode) {
             "global", "direct" -> s.mode
             else -> "rule"
         }
         b.append("mode: ").append(cfgMode).append("\n")
         b.append("log-level: ").append(s.logLevel).append("\n")
-        // Keep the core dual-stack: IPv6 is rejected by a rule when the user
-        // turns it off, instead of blocking IPv6 in the system (which breaks IMS).
-        b.append("ipv6: true\n")
+        // Match core outbound IPv6 to the user's toggle so disabling IPv6 also stops mihomo
+        // from doubling DNS queries with unused AAAA lookups; TUN stays dual-stack with
+        // IP-CIDR6,::/0,REJECT so app IPv6 doesn't leak and IMS/VoLTE stays untouched.
+        b.append("ipv6: ").append(s.ipv6).append("\n")
         b.append("unified-delay: true\n")
         b.append("tcp-concurrent: true\n")
         b.append("keep-alive-idle: 15\n")
@@ -170,8 +176,10 @@ object ConfigComposer {
             "+.battlenet.com.cn", "+.wotgame.cn", "+.stun.*"
         ).forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
         b.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
-        b.append("  proxy-server-nameserver:\n    - \"https://dns.alidns.com/dns-query\"\n    - 223.5.5.5\n    - 119.29.29.29\n")
-        b.append("  direct-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n    - \"https://dns.alidns.com/dns-query\"\n")
+        // Pure-IP resolvers avoid DoH bootstrap round-trips and cellular UDP/TLS bursts
+        // when switching subscriptions on 5G networks.
+        b.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  direct-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
         b.append("  direct-nameserver-follow-policy: false\n")
         b.append("  nameserver:\n")
         dns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
@@ -430,23 +438,23 @@ object ConfigComposer {
         // url-test
         b.append("  - name: ").append(q(AUTO)).append("\n    type: url-test\n")
         b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    tolerance: 50\n")
-        b.append("    lazy: false\n    proxies:\n")
+        b.append("    lazy: true\n    proxies:\n")
         list(names)
         // fallback
         b.append("  - name: ").append(q(FALLBACK)).append("\n    type: fallback\n")
-        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    lazy: false\n")
+        b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    lazy: true\n")
         b.append("    proxies:\n")
         list(names)
         // load balance
         b.append("  - name: ").append(q(BALANCE)).append("\n    type: load-balance\n")
         b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    strategy: consistent-hashing\n")
-        b.append("    proxies:\n")
+        b.append("    lazy: true\n    proxies:\n")
         list(names)
         // region groups
         regions.forEach { (label, members) ->
             b.append("  - name: ").append(q(label)).append("\n    type: url-test\n")
             b.append("    url: http://www.gstatic.com/generate_204\n    interval: 120\n    timeout: 2000\n    max-failed-times: 3\n    tolerance: 50\n")
-            b.append("    lazy: false\n    proxies:\n")
+            b.append("    lazy: true\n    proxies:\n")
             list(members)
         }
         // Business groups: select groups switch instantly; their members use the
@@ -511,12 +519,29 @@ object ConfigComposer {
         }
     }
 
+    /**
+     * Switches eager `lazy: false` probes (and inline provider health-checks without an explicit
+     * `lazy` setting) to `lazy: true` so switching large subscriptions does not flood cellular
+     * DNS/NAT with hundreds of simultaneous health-check lookups on reload.
+     */
+    private fun tameBackgroundProbes(yaml: String): String {
+        var out = yaml.replace(Regex("""\blazy:[ \t]*false\b"""), "lazy: true")
+        out = out.replace(
+            Regex("""(health-check:[ \t]*\{)([^}]*)(\})""")
+        ) { m ->
+            val body = m.groupValues[2]
+            if (Regex("""\blazy\s*:""").containsMatchIn(body)) m.value
+            else "${m.groupValues[1]}$body, lazy: true ${m.groupValues[3]}"
+        }
+        return out
+    }
+
     // ---------------------------------------------------------------- public
 
-    private fun buildConfig(rawNodes: List<Node>, s: ProxySettings): String {
+    private fun buildConfig(rawNodes: List<Node>, s: ProxySettings, uplinkInterface: String = ""): String {
         val nodes = dedupe(rawNodes)
         val b = StringBuilder()
-        b.append(header(s)).append("\n")
+        b.append(header(s, uplinkInterface)).append("\n")
         if (nodes.isEmpty()) {
             b.append("proxies: []\nproxy-groups: []\n")
             b.append("rules:\n  - MATCH,DIRECT\n")
@@ -532,18 +557,19 @@ object ConfigComposer {
         return b.toString()
     }
 
-    fun defaultConfig(s: ProxySettings): String = buildConfig(emptyList(), s)
+    fun defaultConfig(s: ProxySettings, uplinkInterface: String = ""): String =
+        buildConfig(emptyList(), s, uplinkInterface)
 
     /** One profile -> runnable config. Imported configs keep their own rules. */
-    fun compose(raw: String, s: ProxySettings): String {
+    fun compose(raw: String, s: ProxySettings, uplinkInterface: String = ""): String {
         val text = ShareLinks.expand(raw)
         val isLinks = ShareLinks.looksLikeLinks(text)
         val nodes = nodesOf(text)
-        if (isLinks) return buildConfig(nodes, s)
+        if (isLinks) return buildConfig(nodes, s, uplinkInterface)
         if (!Yaml.hasProxies(text) && nodes.isEmpty()) {
             // Provider-only configs still need the same managed rule pipeline. Keeping
             // the original nodes/providers does not make custom or ad rules optional.
-            var stripped = withProviders(Yaml.stripManaged(text).trim(), s)
+            var stripped = tameBackgroundProbes(withProviders(Yaml.stripManaged(text).trim(), s))
             val target = mainTarget(stripped)
             val knownGroups = groupNamesIn(stripped)
             val ipv6Rule = if (!s.ipv6) listOf("IP-CIDR6,::/0,REJECT") else emptyList()
@@ -551,15 +577,15 @@ object ConfigComposer {
             if (top.isNotEmpty()) stripped = Yaml.insertRules(stripped, top)
             val bottom = customRules(s.customRulesBottom, target, knownGroups)
             if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)
-            return header(s) + "\n" + stripped + "\n"
+            return header(s, uplinkInterface) + "\n" + stripped + "\n"
         }
-        if (nodes.isEmpty()) return buildConfig(emptyList(), s)
+        if (nodes.isEmpty()) return buildConfig(emptyList(), s, uplinkInterface)
         val hasGroups = Regex("(?m)^proxy-groups:").containsMatchIn(text)
         if (!hasGroups) {
             // no strategy groups: rebuild from parsed nodes so names stay consistent
-            return buildConfig(nodes, s)
+            return buildConfig(nodes, s, uplinkInterface)
         }
-        var stripped = withProviders(Yaml.stripManaged(text).trim(), s)
+        var stripped = tameBackgroundProbes(withProviders(Yaml.stripManaged(text).trim(), s))
         val smart = mutableListOf<String>()
         val target = mainTarget(stripped)
         val knownGroups = groupNamesIn(stripped) + nodes.map { it.name }
@@ -579,11 +605,11 @@ object ConfigComposer {
         if (extraRules.isNotEmpty()) stripped = Yaml.insertRules(stripped, extraRules)
         val bottom = customRules(s.customRulesBottom, target, knownGroups)
         if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)
-        return header(s) + "\n" + stripped + "\n"
+        return header(s, uplinkInterface) + "\n" + stripped + "\n"
     }
 
     /** Merge every source into one deduplicated config with region groups. */
-    fun merge(sources: List<String>, s: ProxySettings): String {
+    fun merge(sources: List<String>, s: ProxySettings, uplinkInterface: String = ""): String {
         val keys = s.mergeFilter.split(",", "，", " ", "\n")
             .map { it.trim() }
             .filter { it.isNotBlank() }
@@ -591,7 +617,7 @@ object ConfigComposer {
             .flatMap { nodesOf(ShareLinks.expand(it)) }
             .filterNot { isJunkNode(it.name) }
             .filterNot { node -> keys.any { node.name.contains(it, ignoreCase = true) } }
-        return buildConfig(all, s)
+        return buildConfig(all, s, uplinkInterface)
     }
 
     // ---------------------------------------------------------------- offline preview & probe config
@@ -857,16 +883,20 @@ object ConfigComposer {
         yaml: String,
         s: ProxySettings,
         controllerPort: Int = 19090,
-        dnsPort: Int = 11053
+        dnsPort: Int = 11053,
+        uplinkInterface: String = ""
     ): String {
-        val stripped = Yaml.stripManaged(yaml).trim()
+        val stripped = tameBackgroundProbes(Yaml.stripManaged(yaml).trim())
         val b = StringBuilder()
         b.append("# managed-by: tunclash-probe\n")
         b.append("allow-lan: false\n")
         b.append("bind-address: 127.0.0.1\n")
+        if (uplinkInterface.isNotBlank()) {
+            b.append("interface-name: ").append(Yaml.quote(uplinkInterface)).append("\n")
+        }
         b.append("mode: rule\n")
         b.append("log-level: warning\n")
-        b.append("ipv6: true\n")
+        b.append("ipv6: ").append(s.ipv6).append("\n")
         b.append("unified-delay: true\n")
         b.append("tcp-concurrent: true\n")
         b.append("find-process-mode: off\n")
@@ -882,8 +912,8 @@ object ConfigComposer {
         b.append("  ipv6: ").append(s.ipv6).append("\n")
         b.append("  enhanced-mode: normal\n")
         b.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
-        b.append("  proxy-server-nameserver:\n    - \"https://dns.alidns.com/dns-query\"\n    - 223.5.5.5\n    - 119.29.29.29\n")
-        b.append("  nameserver:\n    - \"https://dns.alidns.com/dns-query\"\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
         b.append("\n").append(stripped).append("\n")
         return b.toString()
     }
