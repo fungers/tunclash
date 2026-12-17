@@ -133,7 +133,11 @@ class CoreRepository(
         private const val POLL_HEAVY_EVERY = 3
         /** Reuse a successful update check for an hour. */
         private const val APP_UPDATE_TTL_MS = 60L * 60L * 1000L
+        /** Auto-stop the zero-TUN probe core after idle so closed proxy uses zero background RAM/CPU. */
+        private const val PROBE_IDLE_MS = 30_000L
     }
+
+    private val probeApi: MihomoApi = MihomoApi(settingsRepo.secret, CoreManager.PROBE_PORT)
 
     private val engineMutex = Mutex()
     private val logBufferLock = Any()
@@ -166,6 +170,8 @@ class CoreRepository(
     private var lastIpProbeMs = 0L
 
     private val ipCheckSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val selectionSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val profileSwitchSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
     /** timestamp -> latest version string ("" means up to date) of the last successful check. */
     @Volatile
@@ -174,11 +180,15 @@ class CoreRepository(
     @Volatile
     private var lastHandledInterface = ""
 
+    @Volatile
+    private var probeConfigDigest = ""
+
     private var trafficJob: Job? = null
     private var logJob: Job? = null
     private var logFlushJob: Job? = null
     private var pollJob: Job? = null
     private var speedTestJob: Job? = null
+    private var probeIdleJob: Job? = null
     private var networkBannerJob: Job? = null
 
     private val networkMonitor = NetworkMonitor(app, scope) { snap ->
@@ -227,6 +237,9 @@ class CoreRepository(
         } else {
             stopBackgroundLoops()
             persistTrafficNow()
+            if (!_coreState.value.coreRunning && speedTestJob?.isActive != true && _testingNodes.value.isEmpty()) {
+                scope.launch { stopProbeSafely() }
+            }
         }
     }
 
@@ -251,6 +264,8 @@ class CoreRepository(
 
     private suspend fun bootstrap() {
         profileRepo.refreshNodeCounts()
+        // Populate node/group list immediately from the active subscription even before root/core checks.
+        loadOfflineProxies(preserveDelays = false)
         val root = RootShell.hasRoot()
         _coreState.update { it.copy(rootOk = root, ready = true) }
         if (!root) {
@@ -266,10 +281,12 @@ class CoreRepository(
             val diskSecret = core.readRunningSecret()
             if (diskSecret.isNotBlank() && diskSecret != api.secret) {
                 api.secret = diskSecret
+                probeApi.secret = diskSecret
                 if (api.version() != null) {
                     settingsRepo.setSecret(diskSecret)
                 } else {
                     api.secret = settingsRepo.secret
+                    probeApi.secret = settingsRepo.secret
                 }
             }
         }
@@ -372,8 +389,11 @@ class CoreRepository(
         }
         core.clearPauseFlag()
         core.cleanupStaleRouting()
+        probeIdleJob?.cancel()
+        probeIdleJob = null
+        probeConfigDigest = ""
         _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
-        _proxiesState.value = ProxiesUiState()
+        if (_proxiesState.value.groups.isEmpty()) loadOfflineProxies(preserveDelays = true)
         _connectionsState.value = ConnectionsUiState()
         _coreState.update {
             it.copy(coreRunning = false, paused = false, startedAt = 0L, lastNetworkEvent = "")
@@ -602,6 +622,7 @@ class CoreRepository(
     /** Must be called while holding [engineMutex]. */
     private suspend fun startEngineLocked(): Boolean {
         if (api.version() == null && !core.status()) {
+            cancelOfflineProbeLocked()
             val yaml = profileRepo.composeActive(::resolveUids)
             if (!writeValidated(yaml)) return false
             val r = core.start()
@@ -628,6 +649,7 @@ class CoreRepository(
             bindPhysicalUplink()
             lastHandledInterface = NetworkRecovery.currentUplinkInterface(app)
             val mode = desiredMode()
+            applySavedSelectionsTo(api, settingsRepo.activeId.value, mode)
             api.setMode(mode)
             _coreState.update { it.copy(startedAt = System.currentTimeMillis(), paused = false, mode = mode) }
             if (isForeground) startStreams()
@@ -691,12 +713,21 @@ class CoreRepository(
     private fun stopCoreInternal(message: String) {
         expectingStop = true
         try {
+            speedTestJob?.cancel()
+            speedTestJob = null
+            _speedTestState.value = SpeedTestState()
+            probeIdleJob?.cancel()
+            probeIdleJob = null
+            probeConfigDigest = ""
             settingsRepo.setPaused(false)
             core.clearPauseFlag()
             persistTrafficNow()
             core.stop()
             _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
-            _proxiesState.value = ProxiesUiState()
+            // Keep the node/group list visible (and retain delays) after stopping the proxy.
+            if (_proxiesState.value.groups.isEmpty()) {
+                loadOfflineProxies(preserveDelays = true)
+            }
             _connectionsState.value = ConnectionsUiState()
             _outboundIpState.value = OutboundIpState()
             lastIpNodeKey = ""
@@ -859,6 +890,8 @@ class CoreRepository(
         if (!writeValidated(yaml)) return@withLock false
         if (!running) {
             settingsRepo.updateSettings(s)
+            probeConfigDigest = ""
+            loadOfflineProxies(preserveDelays = true)
             emitMessage("设置已保存，启动内核后生效")
             return@withLock true
         }
@@ -919,59 +952,228 @@ class CoreRepository(
         }
     }
 
-    fun activateProfile(id: String) {
+    fun refreshOfflineProxies(preserveDelays: Boolean = true) {
         scope.launch {
+            if (_coreState.value.coreRunning || api.version() != null) {
+                refreshProxies()
+            } else {
+                probeConfigDigest = ""
+                loadOfflineProxies(preserveDelays = preserveDelays)
+            }
+        }
+    }
+
+    private fun loadOfflineProxies(preserveDelays: Boolean = true) {
+        val activeId = settingsRepo.activeId.value
+        val activeProfile = settingsRepo.profile(activeId)
+        if (activeId.isBlank() || activeProfile == null) {
+            _proxiesState.value = ProxiesUiState()
+            return
+        }
+        val prevDelays = if (preserveDelays) {
+            _proxiesState.value.nodes.associate { it.name to (it.delay to it.alive) }
+        } else {
+            emptyMap()
+        }
+        val yaml = profileRepo.composeActive(settingsRepo.settings.value) { emptySet() }
+        val saved = settingsRepo.savedSelections(activeId)
+        val preview = ConfigComposer.parseProxiesPreview(
+            yaml = yaml,
+            savedSelections = saved,
+            previousDelays = prevDelays,
+            providerResolver = { rel -> if (RootShell.hasRoot()) core.readDataFile(rel) else null }
+        )
+        _proxiesState.value = preview
+        profileRepo.syncMergedNodeCount(preview.nodes.size)
+    }
+
+    private fun cancelOfflineProbeLocked() {
+        probeIdleJob?.cancel()
+        probeIdleJob = null
+        if (speedTestJob?.isActive == true && !_coreState.value.coreRunning) {
+            speedTestJob?.cancel()
+            speedTestJob = null
+            _speedTestState.value = SpeedTestState()
+        }
+        if (probeConfigDigest.isNotBlank() || probeApi.version() != null) {
+            core.stopProbe()
+        }
+        probeConfigDigest = ""
+    }
+
+    private suspend fun stopProbeSafely() = engineMutex.withLock {
+        probeIdleJob?.cancel()
+        probeIdleJob = null
+        if (probeConfigDigest.isNotBlank() || probeApi.version() != null) {
+            core.stopProbe()
+        }
+        probeConfigDigest = ""
+    }
+
+    private fun scheduleProbeIdleShutdown() {
+        probeIdleJob?.cancel()
+        probeIdleJob = scope.launch {
+            delay(if (isForeground) PROBE_IDLE_MS else 1500L)
+            if (!_coreState.value.coreRunning && speedTestJob?.isActive != true && _testingNodes.value.isEmpty()) {
+                stopProbeSafely()
+            }
+        }
+    }
+
+    /**
+     * Returns `(api, isProbe)`: uses the running proxy core when active, or spins up a
+     * zero-TUN controller-only mihomo instance on port 19090 for real all-protocol probing
+     * while the proxy is off (automatically stopped on idle or background).
+     */
+    private suspend fun ensureSpeedTestApi(): Pair<MihomoApi, Boolean>? {
+        if (api.version() != null) return api to false
+        if (!RootShell.hasRoot()) {
+            emitMessage("需要 Root 权限才能测速")
+            return null
+        }
+        if (!ensureInstalled()) return null
+        probeIdleJob?.cancel()
+        probeIdleJob = null
+        val settings = settingsRepo.settings.value
+        val rawYaml = profileRepo.composeActive(settings) { emptySet() }
+        val probeYaml = ConfigComposer.toProbeConfig(rawYaml, settings, CoreManager.PROBE_PORT)
+        val digest = "${settingsRepo.activeId.value}:${probeYaml.length}:${probeYaml.hashCode()}"
+        probeApi.secret = api.secret.ifBlank { settingsRepo.secret }
+        if (probeApi.version() != null && probeConfigDigest == digest) {
+            val uplink = NetworkRecovery.currentUplinkInterface(app)
+            if (NetworkRecovery.isPhysicalUplink(uplink)) probeApi.setInterfaceName(uplink)
+            return probeApi to true
+        }
+        return engineMutex.withLock {
+            if (api.version() != null) return@withLock api to false
+            if (probeApi.version() != null && probeConfigDigest == digest) {
+                val uplink = NetworkRecovery.currentUplinkInterface(app)
+                if (NetworkRecovery.isPhysicalUplink(uplink)) probeApi.setInterfaceName(uplink)
+                return@withLock probeApi to true
+            }
+            core.stopProbe()
+            if (!core.writeProbeConfig(probeYaml)) {
+                emitMessage("写入测速配置失败")
+                return@withLock null
+            }
+            val started = core.startProbe()
+            if (!started.ok) {
+                emitMessage("测速引擎启动失败：" + started.message)
+                return@withLock null
+            }
+            var ready = false
+            for (i in 0 until 35) {
+                if (probeApi.version() != null) { ready = true; break }
+                delay(80)
+            }
+            if (!ready) {
+                core.stopProbe()
+                emitMessage("测速引擎未响应，请稍后重试")
+                return@withLock null
+            }
+            val uplink = NetworkRecovery.currentUplinkInterface(app)
+            if (NetworkRecovery.isPhysicalUplink(uplink)) probeApi.setInterfaceName(uplink)
+            probeConfigDigest = digest
+            probeApi to true
+        }
+    }
+
+    /** Replays user-chosen offline/persisted group selections onto a freshly started or reloaded core. */
+    private fun applySavedSelectionsTo(targetApi: MihomoApi, profileId: String, mode: String = settingsRepo.settings.value.mode) {
+        val saved = settingsRepo.savedSelections(profileId)
+        if (saved.isEmpty()) return
+        val live = targetApi.proxies()?.optJSONObject("proxies") ?: return
+        saved.forEach { (groupName, nodeName) ->
+            val obj = live.optJSONObject(groupName) ?: return@forEach
+            if (!obj.optString("type").equals("Selector", ignoreCase = true)) return@forEach
+            val all = obj.optJSONArray("all") ?: return@forEach
+            var found = false
+            for (i in 0 until all.length()) {
+                if (all.optString(i) == nodeName) {
+                    found = true
+                    break
+                }
+            }
+            if (found) targetApi.select(groupName, nodeName)
+        }
+        if (mode == "global") {
+            val globalObj = live.optJSONObject("GLOBAL") ?: return
+            val all = globalObj.optJSONArray("all") ?: return
+            val globalMembers = (0 until all.length()).map { all.optString(it) }
+            val desiredGlobal = saved["GLOBAL"]?.takeIf { it in globalMembers }
+                ?: saved[ConfigComposer.TARGET]?.takeIf { it in globalMembers }
+                ?: saved.values.firstOrNull { it in globalMembers }
+            if (desiredGlobal != null) targetApi.select("GLOBAL", desiredGlobal)
+        }
+    }
+
+    fun activateProfile(id: String) {
+        val prevActiveId = settingsRepo.activeId.value
+        val switchSeq = profileSwitchSeq.incrementAndGet()
+        speedTestJob?.cancel()
+        speedTestJob = null
+        _speedTestState.value = SpeedTestState()
+        // Update active profile & node list immediately so switching subscriptions is instant in UI.
+        settingsRepo.setActiveId(id)
+        scope.launch {
+            loadOfflineProxies(preserveDelays = false)
+            val name = settingsRepo.profile(id)?.name ?: ""
             engineMutex.withLock {
-                val prevActiveId = settingsRepo.activeId.value
-                settingsRepo.setActiveId(id)
+                if (switchSeq != profileSwitchSeq.get()) return@withLock
+                cancelOfflineProbeLocked()
+                val running = api.version() != null || core.status()
+                if (!running) {
+                    loadOfflineProxies(preserveDelays = false)
+                    emitMessage("已切换到「$name」· ${_proxiesState.value.nodes.size} 个节点")
+                    return@withLock
+                }
                 _coreState.update { it.copy(busy = true) }
                 try {
-                    val name = settingsRepo.profile(id)?.name ?: ""
-                    if (api.version() == null && !core.status()) {
-                        if (startEngineLocked()) {
-                            emitMessage("已切换到「$name」")
-                        } else {
-                            settingsRepo.setActiveId(prevActiveId)
-                            emitMessage("启动失败，请查看日志")
-                        }
-                        return@withLock
-                    }
                     val yaml = profileRepo.composeActive(::resolveUids)
                     if (!writeValidated(yaml)) {
                         settingsRepo.setActiveId(prevActiveId)
+                        loadOfflineProxies(preserveDelays = false)
                         emitMessage("切换失败：新配置未通过校验，已保留原配置")
                         return@withLock
                     }
                     val reloaded = api.reloadConfig(CoreManager.CONFIG)
-                    delay(1200)
-                    if (!reloaded) {
+                    if (reloaded) {
+                        for (i in 0 until 12) {
+                            delay(100)
+                            if (core.isTunHealthy()) break
+                        }
+                    }
+                    if (!reloaded || !core.isTunHealthy()) {
                         expectingStop = true
                         try { core.stop() } finally { expectingStop = false }
-                        delay(400)
+                        delay(300)
                         if (!startEngineLocked()) {
                             settingsRepo.setActiveId(prevActiveId)
+                            loadOfflineProxies(preserveDelays = false)
                             emitMessage("切换失败：内核重启失败")
                             return@withLock
                         }
-                    }
-                    settingsRepo.setPaused(false)
-                    core.clearPauseFlag()
-                    // Reload path clears interface-name; re-pin it before reporting success.
-                    if (reloaded) {
+                    } else {
+                        settingsRepo.setPaused(false)
+                        core.clearPauseFlag()
+                        // Reload path clears interface-name; re-pin it before reporting success.
                         core.syncTetherBypass()
                         bindPhysicalUplink()
+                        val mode = desiredMode()
+                        applySavedSelectionsTo(api, id, mode)
+                        api.closeAllConnections()
+                        api.flushDnsCache()
+                        val modeApplied = api.setMode(mode)
+                        if (modeApplied) _coreState.update { it.copy(mode = mode, paused = false) }
                     }
-                    api.closeAllConnections()
-                    api.flushDnsCache()
-                    val mode = desiredMode()
-                    val modeApplied = api.setMode(mode)
                     lastIpNodeKey = ""
-                    _outboundIpState.value = OutboundIpState(loading = true, viaProxy = mode != "direct")
-                    delay(200)
-                    refreshProxies()
-                    if (modeApplied) _coreState.update { it.copy(mode = mode, paused = false) }
-                    checkOutboundIp(delayMs = 150L)
-                    emitMessage("已切换到「$name」· ${_proxiesState.value.nodes.size} 个节点")
+                    val modeNow = _coreState.value.mode
+                    _outboundIpState.value = OutboundIpState(loading = true, viaProxy = modeNow != "direct")
+                    if (switchSeq == profileSwitchSeq.get()) {
+                        refreshProxies(expectedProfileSeq = switchSeq)
+                        checkOutboundIp(delayMs = 120L)
+                        emitMessage("已切换到「$name」· ${_proxiesState.value.nodes.size} 个节点")
+                    }
                 } finally {
                     _coreState.update { it.copy(busy = false) }
                 }
@@ -979,8 +1181,32 @@ class CoreRepository(
         }
     }
 
-    fun refreshProxies() {
-        val j = api.proxies()?.optJSONObject("proxies") ?: return
+    fun refreshProxies(
+        expectedSelectionSeq: Long? = null,
+        expectedProfileSeq: Long? = null
+    ) {
+        val startSelSeq = expectedSelectionSeq ?: selectionSeq.get()
+        val startProfSeq = expectedProfileSeq ?: profileSwitchSeq.get()
+        val j = api.proxies()?.optJSONObject("proxies")
+        if (j == null) {
+            if (_proxiesState.value.groups.isEmpty() && settingsRepo.activeId.value.isNotBlank()) {
+                loadOfflineProxies(preserveDelays = true)
+            }
+            return
+        }
+        if (selectionSeq.get() != startSelSeq || profileSwitchSeq.get() != startProfSeq) return
+        val parsed = parseControllerProxiesJson(j)
+        if (selectionSeq.get() != startSelSeq || profileSwitchSeq.get() != startProfSeq) return
+        _proxiesState.value = parsed
+        profileRepo.syncMergedNodeCount(parsed.nodes.size)
+        maybeCalibrateOutboundIp()
+    }
+
+    private fun parseControllerProxiesJson(
+        j: JSONObject,
+        overrideSelections: Map<String, String> = emptyMap(),
+        fallbackDelays: Map<String, Pair<Int, Boolean>> = emptyMap()
+    ): ProxiesUiState {
         val groups = mutableListOf<GroupInfo>()
         val nodes = mutableListOf<NodeInfo>()
         val it = j.keys()
@@ -991,7 +1217,9 @@ class CoreRepository(
             val all = o.optJSONArray("all")
             if (all != null) {
                 val members = (0 until all.length()).map { i -> all.optString(i) }
-                groups += GroupInfo(name = name, type = type, now = o.optString("now"), nodes = members)
+                val rawNow = o.optString("now")
+                val chosen = overrideSelections[name]?.takeIf { it in members } ?: rawNow
+                groups += GroupInfo(name = name, type = type, now = chosen, nodes = members)
             } else {
                 val history = o.optJSONArray("history")
                 var d = 0
@@ -1000,6 +1228,11 @@ class CoreRepository(
                     val last = history.optJSONObject(history.length() - 1)
                     d = last?.optInt("delay", 0) ?: 0
                     alive = d > 0
+                } else {
+                    fallbackDelays[name]?.let { (fd, fa) ->
+                        d = fd
+                        alive = fa
+                    }
                 }
                 nodes += NodeInfo(name = name, type = type, delay = d, alive = alive, udp = o.optBoolean("udp", false))
             }
@@ -1013,9 +1246,7 @@ class CoreRepository(
                 else -> 3
             }
         }
-        _proxiesState.value = ProxiesUiState(groups = groups.sortedBy(order), nodes = nodes)
-        profileRepo.syncMergedNodeCount(nodes.size)
-        maybeCalibrateOutboundIp()
+        return ProxiesUiState(groups = groups.sortedBy(order), nodes = nodes)
     }
 
     private fun resolveActiveLeafNode(groups: List<GroupInfo>): String {
@@ -1050,25 +1281,72 @@ class CoreRepository(
     }
 
     fun selectNode(group: String, node: String) {
-        // Optimistically update the selected node in UI immediately.
-        _proxiesState.update { st ->
-            st.copy(groups = st.groups.map { g -> if (g.name == group) g.copy(now = node) else g })
+        val groups = _proxiesState.value.groups
+        val clickedGroup = groups.firstOrNull { it.name == group }
+        var targetGroup = group
+        val targetNode = node
+        // Clicking a concrete node inside a non-Selector group (e.g. a region URLTest group)
+        // routes the selection to the main Selector group when available instead of failing.
+        if (clickedGroup != null && clickedGroup.type != "Selector") {
+            val main = groups.firstOrNull { it.name == activeMainGroupName() && it.type == "Selector" }
+            if (main != null && targetNode in main.nodes) {
+                targetGroup = main.name
+            } else {
+                emitMessage("「$group」为自动策略组，无法手动指定")
+                return
+            }
         }
+
+        val seq = selectionSeq.incrementAndGet()
+        val activeId = settingsRepo.activeId.value
+        val isGlobalMode = _coreState.value.mode == "global"
+        val globalGroup = groups.firstOrNull { it.name == "GLOBAL" }
+        val globalTarget = if (isGlobalMode && targetGroup != "GLOBAL" && globalGroup != null) {
+            targetNode.takeIf { it in globalGroup.nodes }
+                ?: targetGroup.takeIf { it in globalGroup.nodes }
+        } else {
+            null
+        }
+
+        // Persist and optimistically update UI immediately (works both online and offline).
+        settingsRepo.saveSelection(activeId, targetGroup, targetNode)
+        if (globalTarget != null) {
+            settingsRepo.saveSelection(activeId, "GLOBAL", globalTarget)
+        }
+        _proxiesState.update { st ->
+            st.copy(groups = st.groups.map { g ->
+                when {
+                    g.name == targetGroup -> g.copy(now = targetNode)
+                    globalTarget != null && g.name == "GLOBAL" -> g.copy(now = globalTarget)
+                    else -> g
+                }
+            })
+        }
+
         scope.launch {
-            val ok = api.select(group, node)
+            val liveRunning = _coreState.value.coreRunning || api.version() != null
+            if (!liveRunning) {
+                emitMessage("已选择: $targetNode（开启代理后生效）")
+                return@launch
+            }
+            val ok = api.select(targetGroup, targetNode)
+            if (globalTarget != null) {
+                api.select("GLOBAL", globalTarget)
+            }
             if (ok) {
                 // Close all existing TCP/UDP(QUIC) sessions immediately so browsers and apps
                 // switch to the newly selected node right away instead of sticking to the old
                 // node until keep-alive/QUIC timeouts expire.
                 api.closeAllConnections()
             }
+            if (seq != selectionSeq.get()) return@launch
             lastIpNodeKey = ""
             val viaProxy = _coreState.value.connected && _coreState.value.mode != "direct"
             _outboundIpState.value = OutboundIpState(loading = true, viaProxy = viaProxy)
-            delay(80)
-            refreshProxies()
-            checkOutboundIp(delayMs = 100L)
-            emitMessage(if (ok) "已切换: $node" else "切换失败: $node")
+            delay(60)
+            refreshProxies(expectedSelectionSeq = seq)
+            checkOutboundIp(delayMs = 80L)
+            emitMessage(if (ok) "已切换: $targetNode" else "切换失败: $targetNode")
         }
     }
 
@@ -1090,7 +1368,7 @@ class CoreRepository(
             val group = _proxiesState.value.groups.firstOrNull { it.name == ConfigComposer.TARGET }
                 ?: _proxiesState.value.groups.firstOrNull { it.type == "Selector" && it.name != "GLOBAL" }
             if (group == null) {
-                emitMessage(if (coreReachable()) "还没有可测速的策略组，请先导入订阅" else "内核未启动，请先开启代理")
+                emitMessage("还没有可测速的策略组，请先导入订阅")
                 return@launch
             }
             launchSpeedTest(group.name, autoSelectBest = true)
@@ -1193,8 +1471,6 @@ class CoreRepository(
         emitMessage("已取消测速")
     }
 
-    private fun coreReachable(): Boolean = api.version() != null || core.status()
-
     /**
      * Resolves a policy group into its real leaf nodes.
      *
@@ -1234,8 +1510,28 @@ class CoreRepository(
             return@coroutineScope
         }
         if (_proxiesState.value.groups.isEmpty()) refreshProxies()
+        val initialTargets = leafNodesOf(groupName)
+        _speedTestState.value = SpeedTestState(running = true, groupName = groupName, total = initialTargets.size)
+        val probePair = ensureSpeedTestApi()
+        if (probePair == null) {
+            _speedTestState.value = SpeedTestState()
+            return@coroutineScope
+        }
+        val (testApi, isProbe) = probePair
+        if (isProbe) {
+            testApi.proxies()?.optJSONObject("proxies")?.let { live ->
+                val saved = settingsRepo.savedSelections(settingsRepo.activeId.value)
+                val prevDelays = _proxiesState.value.nodes.associate { it.name to (it.delay to it.alive) }
+                val synced = parseControllerProxiesJson(live, overrideSelections = saved, fallbackDelays = prevDelays)
+                if (synced.nodes.size > _proxiesState.value.nodes.size || _proxiesState.value.nodes.isEmpty()) {
+                    _proxiesState.value = synced
+                }
+            }
+        }
         val targets = leafNodesOf(groupName)
         if (targets.isEmpty()) {
+            _speedTestState.value = SpeedTestState()
+            if (isProbe) scheduleProbeIdleShutdown()
             emitMessage("策略组「$groupName」里没有可测速的节点")
             return@coroutineScope
         }
@@ -1277,7 +1573,7 @@ class CoreRepository(
             targets.map { node ->
                 async(Dispatchers.IO) {
                     semaphore.withPermit {
-                        val ms = api.delay(node, timeoutMs = SPEED_TEST_TIMEOUT_MS)
+                        val ms = testApi.delay(node, timeoutMs = SPEED_TEST_TIMEOUT_MS)
                         if (ms > 0) delays[node] = ms
                         pendingNodeUpdates[node] = if (ms > 0) ms else 0
                         val progress = synchronized(bestLock) {
@@ -1304,6 +1600,7 @@ class CoreRepository(
         } finally {
             flusher.cancel()
             flushPendingNodes()
+            if (isProbe) scheduleProbeIdleShutdown()
         }
         if (!isActive) return@coroutineScope
         val best = delays.minByOrNull { it.value }
@@ -1322,14 +1619,18 @@ class CoreRepository(
             return@coroutineScope
         }
         if (autoSelectBest) {
-            val selected = selectBestInGroup(groupName, best.key)
+            val selected = selectBestInGroup(groupName, best.key, liveCore = !isProbe)
             if (selected) {
-                api.closeAllConnections()
-                lastIpNodeKey = ""
-                delay(120)
-                refreshProxies()
-                checkOutboundIp(delayMs = 100L)
-                emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
+                if (!isProbe) {
+                    api.closeAllConnections()
+                    lastIpNodeKey = ""
+                    delay(120)
+                    refreshProxies()
+                    checkOutboundIp(delayMs = 100L)
+                    emitMessage("已自动选择最快节点：${best.key} · ${best.value}ms")
+                } else {
+                    emitMessage("已选最快节点：${best.key} · ${best.value}ms（开启代理后生效）")
+                }
             } else {
                 emitMessage("测速完成：最快 ${best.key} · ${best.value}ms（当前策略组无法直接切换）")
             }
@@ -1339,19 +1640,28 @@ class CoreRepository(
     }
 
     /** Selects [leafNode] directly in [groupName] or via its containing child group when nested. */
-    private fun selectBestInGroup(groupName: String, leafNode: String): Boolean {
+    private fun selectBestInGroup(groupName: String, leafNode: String, liveCore: Boolean): Boolean {
+        val activeId = settingsRepo.activeId.value
         val groups = _proxiesState.value.groups.associateBy { it.name }
-        val group = groups[groupName] ?: return api.select(groupName, leafNode)
+        val group = groups[groupName]
+        fun applyPair(g: String, n: String): Boolean {
+            settingsRepo.saveSelection(activeId, g, n)
+            _proxiesState.update { st ->
+                st.copy(groups = st.groups.map { item -> if (item.name == g) item.copy(now = n) else item })
+            }
+            return if (liveCore) api.select(g, n) else true
+        }
+        if (group == null) return applyPair(groupName, leafNode)
         if (leafNode in group.nodes) {
-            return api.select(groupName, leafNode)
+            return applyPair(groupName, leafNode)
         }
         for (member in group.nodes) {
             val child = groups[member] ?: continue
             if (leafNode in child.nodes) {
                 return if (child.type == "Selector") {
-                    api.select(child.name, leafNode) && api.select(groupName, child.name)
+                    applyPair(child.name, leafNode) && applyPair(groupName, child.name)
                 } else {
-                    api.select(groupName, child.name)
+                    applyPair(groupName, child.name)
                 }
             }
         }
@@ -1362,8 +1672,12 @@ class CoreRepository(
         if (nodeName.isBlank() || nodeName in _testingNodes.value) return
         scope.launch {
             _testingNodes.update { it + nodeName }
+            var usedProbe = false
             try {
-                val d = api.delay(nodeName, timeoutMs = 3000)
+                val pair = ensureSpeedTestApi() ?: return@launch
+                val testApi = pair.first
+                usedProbe = pair.second
+                val d = testApi.delay(nodeName, timeoutMs = 3000)
                 _proxiesState.update { st ->
                     st.copy(nodes = st.nodes.map { n ->
                         if (n.name == nodeName) n.copy(delay = d, alive = d > 0) else n
@@ -1372,6 +1686,7 @@ class CoreRepository(
                 if (d > 0) emitMessage("$nodeName · ${d}ms") else emitMessage("$nodeName 超时")
             } finally {
                 _testingNodes.update { it - nodeName }
+                if (usedProbe) scheduleProbeIdleShutdown()
             }
         }
     }

@@ -270,6 +270,103 @@ proxies:
         assertTrue(out.contains("port: 8443"))
     }
 
+    @Test
+    fun parseProxiesPreviewSupportsBlockFlowInlineAndSavedSelections() {
+        val yaml = """
+proxies:
+  - name: "🇭🇰 香港 01"
+    type: vless
+    server: hk1.example.com
+    port: 443
+    udp: true
+  - { name: "🇯🇵 日本 01", type: hysteria2, server: jp1.example.com, port: 443, password: p }
+  - { name: "🇺🇸 美国 01", type: ss, server: us1.example.com, port: 8388, cipher: aes-128-gcm, password: p }
+proxy-groups:
+  - name: "🚀 节点选择"
+    type: select
+    proxies:
+      - "♻️ 自动选择"
+      - "🇭🇰 香港 01"
+      - "🇯🇵 日本 01"
+      - "🇺🇸 美国 01"
+  - { name: "♻️ 自动选择", type: url-test, proxies: ["🇭🇰 香港 01", "🇯🇵 日本 01"] }
+  - name: "🇭🇰 香港"
+    type: url-test
+    include-all: true
+    filter: "(?i)香港|hk"
+rules:
+  - MATCH,🚀 节点选择
+""".trimIndent()
+        val preview = ConfigComposer.parseProxiesPreview(
+            yaml = yaml,
+            savedSelections = mapOf("🚀 节点选择" to "🇯🇵 日本 01"),
+            previousDelays = mapOf("🇯🇵 日本 01" to (88 to true))
+        )
+        assertEquals(3, preview.nodes.size)
+        assertEquals("Vless", preview.nodes[0].type)
+        assertTrue(preview.nodes[0].udp)
+        assertEquals("Hysteria2", preview.nodes[1].type)
+        assertTrue(preview.nodes[1].udp)
+        assertEquals(88, preview.nodes[1].delay)
+        assertEquals("Shadowsocks", preview.nodes[2].type)
+
+        assertEquals(3, preview.groups.size)
+        val main = preview.groups.first { it.name == "🚀 节点选择" }
+        assertEquals("Selector", main.type)
+        assertEquals("🇯🇵 日本 01", main.now)
+        assertEquals(4, main.nodes.size)
+
+        val auto = preview.groups.first { it.name == "♻️ 自动选择" }
+        assertEquals("URLTest", auto.type)
+        assertEquals(listOf("🇭🇰 香港 01", "🇯🇵 日本 01"), auto.nodes)
+
+        val hk = preview.groups.first { it.name == "🇭🇰 香港" }
+        assertEquals(listOf("🇭🇰 香港 01"), hk.nodes)
+    }
+
+    @Test
+    fun parseProxiesPreviewResolvesProxyProvidersAndJsonFlowItems() {
+        val yaml = """
+proxy-providers:
+  remote_provider: { type: http, path: ./proxies/remote_provider.yml, url: "https://example.com/sub" }
+proxies:
+  - { name: "🇭🇰 香港直连", type: vless, server: hk.example.com, port: 443, udp: true }
+proxy-groups:
+  - { type: select, name: "🚀 节点选择", use: [remote_provider], proxies: ["🇭🇰 香港直连"] }
+rules:
+  - MATCH,🚀 节点选择
+""".trimIndent()
+        val providerFile = """
+proxies:
+  - {"name":"新加坡01 AWS","type":"vless","server":"sg.example.com","port":32100,"udp":true}
+  - {"type":"trojan","name":"🇯🇵 日本01丨专线B","server":"jp.example.com","port":443,"udp":true}
+""".trimIndent()
+        val preview = ConfigComposer.parseProxiesPreview(
+            yaml = yaml,
+            savedSelections = mapOf("🚀 节点选择" to "🇯🇵 日本01丨专线B"),
+            providerResolver = { path -> if (path == "./proxies/remote_provider.yml") providerFile else null }
+        )
+        assertEquals(3, preview.nodes.size)
+        assertTrue(preview.nodes.any { it.name == "新加坡01 AWS" && it.type == "Vless" && it.udp })
+        assertTrue(preview.nodes.any { it.name == "🇯🇵 日本01丨专线B" && it.type == "Trojan" })
+        val main = preview.groups.first { it.name == "🚀 节点选择" }
+        assertEquals("🇯🇵 日本01丨专线B", main.now)
+        assertEquals(listOf("🇭🇰 香港直连", "新加坡01 AWS", "🇯🇵 日本01丨专线B"), main.nodes)
+    }
+
+    @Test
+    fun toProbeConfigDisablesTunAndUsesIsolatedControllerPort() {
+        val base = ConfigComposer.compose(links, settings)
+        val probe = ConfigComposer.toProbeConfig(base, settings, controllerPort = 19090, dnsPort = 11053)
+        assertTrue(probe.contains("external-controller: 127.0.0.1:19090"))
+        assertTrue(probe.contains("tun:\n  enable: false"))
+        assertTrue(probe.contains("store-selected: false"))
+        assertTrue(probe.contains("listen: 127.0.0.1:11053"))
+        assertFalse(probe.contains("mixed-port:"))
+        assertFalse(probe.contains("mihomo0"))
+        assertTrue(probe.contains("proxies:"))
+    }
+
     private fun dump(name: String, content: String) {
         val dir = File("build/test-configs").apply { mkdirs() }
         File(dir, name).writeText(content)

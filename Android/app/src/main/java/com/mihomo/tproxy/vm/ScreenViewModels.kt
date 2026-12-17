@@ -185,7 +185,10 @@ class SubsViewModel(
 
     fun deleteProfile(id: String) {
         profileRepo.deleteProfile(id)
-        if (settingsRepo.activeId.value.isBlank()) coreRepo.stopCore()
+        if (settingsRepo.activeId.value.isBlank()) {
+            coreRepo.stopCore()
+            coreRepo.refreshOfflineProxies(preserveDelays = false)
+        }
     }
 }
 

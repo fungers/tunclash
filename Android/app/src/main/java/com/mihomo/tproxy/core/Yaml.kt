@@ -92,9 +92,15 @@ object Yaml {
      * Returns the raw text blocks of every item under proxies:. Each block keeps
      * its original indentation so it can be re-emitted verbatim.
      */
-    fun proxyBlocks(yaml: String): List<String> {
+    fun proxyBlocks(yaml: String): List<String> = sectionBlocks(yaml, "proxies")
+
+    /** Returns the raw text blocks of every item under proxy-groups:. */
+    fun groupBlocks(yaml: String): List<String> = sectionBlocks(yaml, "proxy-groups")
+
+    fun sectionBlocks(yaml: String, sectionKey: String): List<String> {
         val lines = yaml.removePrefix("\uFEFF").lines()
-        val start = lines.indexOfFirst { it.matches(Regex("""^proxies:\s*(?:#.*)?$""")) }
+        val keyRegex = Regex("""^${Regex.escape(sectionKey)}:\s*(?:#.*)?$""")
+        val start = lines.indexOfFirst { it.matches(keyRegex) }
         if (start < 0) return emptyList()
         var end = lines.size
         for (i in start + 1 until lines.size) {
@@ -139,12 +145,16 @@ object Yaml {
         val parts = mutableListOf<String>()
         val sb = StringBuilder()
         var quote = ' '
+        var depth = 0
         for (c in body) {
             if (quote != ' ') {
-                if (c == quote) quote = ' ' else sb.append(c)
+                sb.append(c)
+                if (c == quote) quote = ' '
             } else when (c) {
-                '\'' , '"' -> quote = c
-                ',' -> { parts.add(sb.toString()); sb.setLength(0) }
+                '\'', '"' -> { quote = c; sb.append(c) }
+                '[', '{' -> { depth++; sb.append(c) }
+                ']', '}' -> { if (depth > 0) depth--; sb.append(c) }
+                ',' -> if (depth == 0) { parts.add(sb.toString()); sb.setLength(0) } else sb.append(c)
                 else -> sb.append(c)
             }
         }
@@ -153,7 +163,7 @@ object Yaml {
         for (p in parts) {
             val idx = p.indexOf(':')
             if (idx <= 0) continue
-            val k = p.substring(0, idx).trim()
+            val k = unquote(p.substring(0, idx).trim())
             if (k.isNotEmpty() && k.none { it == ' ' || it == '{' }) map[k] = p.substring(idx + 1).trim()
         }
         return map

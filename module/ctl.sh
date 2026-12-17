@@ -3,8 +3,12 @@
 DIR=/data/adb/mihomo_tproxy
 BIN=$DIR/bin/mihomo
 CFG=$DIR/data/config.yaml
+PROBE_CFG=$DIR/data/probe.yaml
 LOGF=$DIR/logs/core.log
+PROBE_LOGF=$DIR/logs/probe.log
 PIDF=$DIR/run/core.pid
+PROBE_PIDF=$DIR/run/probe.pid
+PROBE_PORT=19090
 WATCH_PIDF=$DIR/run/netwatch.pid
 START_LOCK=$DIR/run/start.lock
 TUN=mihomo0
@@ -16,6 +20,117 @@ is_running() {
   kill -0 "$P" 2>/dev/null || return 1
   # PID files survive reboots and PIDs get reused: make sure it is really mihomo
   tr '\0' ' ' < /proc/$P/cmdline 2>/dev/null | grep -q mihomo || return 1
+  return 0
+}
+
+is_probe_running() {
+  [ -f "$PROBE_PIDF" ] || return 1
+  P=$(cat "$PROBE_PIDF" 2>/dev/null)
+  [ -n "$P" ] || return 1
+  kill -0 "$P" 2>/dev/null || return 1
+  cmd=$(tr '\0' ' ' < "/proc/$P/cmdline" 2>/dev/null)
+  case "$cmd" in
+    *mihomo*probe.yaml*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+probe_secret() {
+  sed -n 's/^secret:[[:space:]]*//p' "$PROBE_CFG" 2>/dev/null | head -n 1 | tr -d "\"'\r"
+}
+
+probe_http_ok() {
+  method="$1"
+  path="$2"
+  body="$3"
+  sec="$(probe_secret)"
+  blen=$(printf '%s' "$body" | wc -c | tr -d ' ')
+  if command -v curl >/dev/null 2>&1; then
+    if [ "$blen" -gt 0 ]; then
+      curl -fsS -m 2 -X "$method" -H "Authorization: Bearer $sec" -H "Content-Type: application/json" -d "$body" "http://127.0.0.1:$PROBE_PORT$path" >/dev/null 2>&1
+    else
+      curl -fsS -m 2 -X "$method" -H "Authorization: Bearer $sec" "http://127.0.0.1:$PROBE_PORT$path" >/dev/null 2>&1
+    fi
+    return $?
+  fi
+  resp=""
+  if command -v nc >/dev/null 2>&1; then
+    resp=$(printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+      "$method" "$path" "$PROBE_PORT" "$sec" "$blen" "$body" | nc -w 2 127.0.0.1 "$PROBE_PORT" 2>/dev/null | head -n 1)
+  elif command -v toybox >/dev/null 2>&1; then
+    resp=$(printf '%s %s HTTP/1.1\r\nHost: 127.0.0.1:%s\r\nAuthorization: Bearer %s\r\nContent-Type: application/json\r\nContent-Length: %s\r\nConnection: close\r\n\r\n%s' \
+      "$method" "$path" "$PROBE_PORT" "$sec" "$blen" "$body" | toybox nc -w 2 127.0.0.1 "$PROBE_PORT" 2>/dev/null | head -n 1)
+  else
+    return 1
+  fi
+  case "$resp" in
+    *" 200"*|*" 204"*) return 0 ;;
+    *) return 1 ;;
+  esac
+}
+
+stop_probe() {
+  if [ -f "$PROBE_PIDF" ]; then
+    P=$(cat "$PROBE_PIDF" 2>/dev/null)
+    if [ -n "$P" ]; then
+      cmd=$(tr '\0' ' ' < "/proc/$P/cmdline" 2>/dev/null)
+      case "$cmd" in
+        *mihomo*probe.yaml*)
+          kill -TERM "$P" 2>/dev/null
+          i=0
+          while kill -0 "$P" 2>/dev/null && [ $i -lt 15 ]; do sleep 0.1; i=$((i+1)); done
+          kill -9 "$P" 2>/dev/null
+          ;;
+      esac
+    fi
+    rm -f "$PROBE_PIDF"
+  fi
+  return 0
+}
+
+start_probe() {
+  if is_running; then
+    stop_probe
+    echo "main running"
+    return 0
+  fi
+  if is_probe_running; then
+    echo "probe running"
+    return 0
+  fi
+  [ -f "$PROBE_CFG" ] || { echo "missing probe config"; return 1; }
+  rm -f "$PROBE_PIDF"
+  mkdir -p "$DIR/run" "$DIR/logs" "$DIR/data"
+  : > "$PROBE_LOGF"
+  cd "$DIR/data" || return 1
+  nohup "$BIN" -d "$DIR/data" -f "$PROBE_CFG" > "$PROBE_LOGF" 2>&1 &
+  echo $! > "$PROBE_PIDF"
+  i=0
+  ready=0
+  while [ $i -lt 60 ]; do
+    if grep -q "RESTful API listening" "$PROBE_LOGF" 2>/dev/null ||
+       { [ $((i % 3)) -eq 2 ] && probe_http_ok GET /version ""; }; then
+      ready=1
+      break
+    fi
+    if ! kill -0 "$(cat "$PROBE_PIDF" 2>/dev/null)" 2>/dev/null; then
+      rm -f "$PROBE_PIDF"
+      echo "probe exit early"
+      return 1
+    fi
+    sleep 0.08
+    i=$((i+1))
+  done
+  if [ "$ready" != "1" ] || ! is_probe_running; then
+    stop_probe
+    echo "probe timeout"
+    return 1
+  fi
+  up_if=$(default_uplink_iface)
+  if [ -n "$up_if" ]; then
+    probe_http_ok PATCH /configs "{\"interface-name\":\"$up_if\"}"
+  fi
+  echo "probe started"
   return 0
 }
 
@@ -549,6 +664,7 @@ start() {
     return 0
   fi
   rm -f "$PIDF"
+  stop_probe
   stop_netwatch
   cleanup_ipv6
   cleanup_rules
@@ -606,6 +722,7 @@ start() {
 }
 
 stop() {
+  stop_probe
   stop_netwatch
   if [ -f "$PIDF" ]; then
     P=$(cat "$PIDF" 2>/dev/null)
@@ -629,7 +746,10 @@ case "$1" in
   stop) stop ;;
   restart) stop; sleep 0.5; start ;;
   status) if is_running; then echo running; else echo stopped; fi ;;
-  cleanup) stop_netwatch; cleanup_ipv6; cleanup_rules; release_start_lock; echo cleaned ;;
+  start-probe) start_probe ;;
+  stop-probe) stop_probe; echo "probe stopped" ;;
+  probe-status) if is_probe_running; then echo running; else echo stopped; fi ;;
+  cleanup) stop_probe; stop_netwatch; cleanup_ipv6; cleanup_rules; release_start_lock; echo cleaned ;;
   sync-ipv6) cleanup_ipv6; block_tun_ipv6; echo synced ;;
   sync-tether) sync_tether_bypass; echo synced ;;
   netwatch) netwatch_loop ;;

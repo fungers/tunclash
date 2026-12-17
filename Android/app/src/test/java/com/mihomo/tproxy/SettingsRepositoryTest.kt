@@ -91,4 +91,23 @@ class SettingsRepositoryTest {
         profileRepo.removeAdSource(0)
         assertEquals(0, settingsRepo.settings.value.adSources.size)
     }
+
+    @Test
+    fun savesAndRemovesPerProfileNodeSelections() = runBlocking {
+        val dsFile = File(tmp.newFolder(), "selections.preferences_pb")
+        val ds = PreferenceDataStoreFactory.create(produceFile = { dsFile })
+        val repo = SettingsRepository(ds, CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        repo.upsertProfile(Profile(id = "sub1", name = "Sub 1", kind = "links"))
+        repo.saveSelection("sub1", "🚀 节点选择", "🇯🇵 日本 01")
+        repo.saveSelection("sub1", "GLOBAL", "🇯🇵 日本 01")
+        delay(120)
+        assertEquals(mapOf("🚀 节点选择" to "🇯🇵 日本 01", "GLOBAL" to "🇯🇵 日本 01"), repo.savedSelections("sub1"))
+
+        val reloaded = SettingsRepository(ds, CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        assertEquals("🇯🇵 日本 01", reloaded.savedSelections("sub1")["🚀 节点选择"])
+
+        reloaded.removeProfile("sub1")
+        delay(120)
+        assertTrue(reloaded.savedSelections("sub1").isEmpty())
+    }
 }

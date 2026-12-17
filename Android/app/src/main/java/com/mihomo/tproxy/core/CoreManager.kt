@@ -16,6 +16,8 @@ class CoreManager(private val ctx: Context) {
         const val DIR = "/data/adb/mihomo_tproxy"
         const val BIN = "$DIR/bin/mihomo"
         const val CONFIG = "$DIR/data/config.yaml"
+        const val PROBE_CONFIG = "$DIR/data/probe.yaml"
+        const val PROBE_PORT = 19090
         const val LOG = "$DIR/logs/core.log"
         const val CTL = "$DIR/ctl.sh"
 
@@ -241,13 +243,33 @@ class CoreManager(private val ctx: Context) {
         return true
     }
 
+    fun writeProbeConfig(yaml: String): Boolean =
+        pushBytes(PROBE_CONFIG, yaml.toByteArray(), 0b110100100)
+
     fun readConfig(): String = RootShell.exec("cat $CONFIG 2>/dev/null", 10).out
+
+    /**
+     * Reads a cached file under `$DIR/data/` (such as a `proxy-providers` file like
+     * `./proxies/remote_provider.yml`) so offline node previews include provider nodes.
+     */
+    fun readDataFile(relativePath: String): String? {
+        val clean = relativePath.trim().removePrefix("./").trimStart('/')
+        if (clean.isBlank() || clean.contains("..") || clean.contains('\'') || clean.contains('\n')) return null
+        val r = RootShell.exec("cat '$DIR/data/$clean' 2>/dev/null", 8)
+        return r.out.takeIf { r.ok && it.isNotBlank() }
+    }
 
     fun start(): ShellResult = RootShell.exec("sh $CTL start", 25)
 
     fun stop(): ShellResult = RootShell.exec("sh $CTL stop", 25)
 
     fun status(): Boolean = RootShell.exec("sh $CTL status", 10).out.contains("running")
+
+    fun startProbe(): ShellResult = RootShell.exec("sh $CTL start-probe", 15)
+
+    fun stopProbe(): ShellResult = RootShell.exec("sh $CTL stop-probe", 10)
+
+    fun probeStatus(): Boolean = RootShell.exec("sh $CTL probe-status", 8).out.contains("running")
 
     /**
      * Real wall-clock start timestamp (ms) of the currently running Mihomo process,

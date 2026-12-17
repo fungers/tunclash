@@ -61,6 +61,9 @@ class SettingsRepository(
     private val _trafficTotals = MutableStateFlow(0L to 0L)
     val trafficTotals: StateFlow<Pair<Long, Long>> = _trafficTotals.asStateFlow()
 
+    private val _selectedNodes = MutableStateFlow<Map<String, Map<String, String>>>(emptyMap())
+    val selectedNodes: StateFlow<Map<String, Map<String, String>>> = _selectedNodes.asStateFlow()
+
     init {
         val initial = runBlocking(Dispatchers.IO) { dataStore.data.first() }
         hydrate(initial)
@@ -79,6 +82,7 @@ class SettingsRepository(
         _paused.value = prefs[KEY_PAUSED] ?: false
         _trafficTotals.value = (prefs[KEY_UP_TOTAL] ?: 0L).coerceAtLeast(0L) to
             (prefs[KEY_DOWN_TOTAL] ?: 0L).coerceAtLeast(0L)
+        _selectedNodes.value = decodeSelections(prefs[KEY_SELECTIONS].orEmpty())
     }
 
     fun updateSettings(next: ProxySettings) {
@@ -149,12 +153,32 @@ class SettingsRepository(
         synchronized(writeLock) {
             _profiles.value = _profiles.value.filterNot { it.id == id }
             if (_activeId.value == id) _activeId.value = ""
+            if (_selectedNodes.value.containsKey(id)) {
+                _selectedNodes.value = _selectedNodes.value - id
+            }
         }
         scope.launch {
             dataStore.edit {
                 it[KEY_PROFILES] = encodeProfiles(_profiles.value)
                 if (_activeId.value.isBlank()) it[KEY_ACTIVE] = ""
+                it[KEY_SELECTIONS] = encodeSelections(_selectedNodes.value)
             }
+        }
+    }
+
+    fun savedSelections(profileId: String): Map<String, String> =
+        if (profileId.isBlank()) emptyMap() else _selectedNodes.value[profileId].orEmpty()
+
+    fun saveSelection(profileId: String, group: String, node: String) {
+        if (profileId.isBlank() || group.isBlank() || node.isBlank()) return
+        synchronized(writeLock) {
+            val current = _selectedNodes.value[profileId].orEmpty()
+            if (current[group] == node) return
+            val nextForProfile = current + (group to node)
+            _selectedNodes.value = _selectedNodes.value + (profileId to nextForProfile)
+        }
+        scope.launch {
+            dataStore.edit { it[KEY_SELECTIONS] = encodeSelections(_selectedNodes.value) }
         }
     }
 
@@ -184,6 +208,7 @@ class SettingsRepository(
         private val KEY_PAUSED = booleanPreferencesKey("paused")
         private val KEY_UP_TOTAL = longPreferencesKey("traffic_up_total")
         private val KEY_DOWN_TOTAL = longPreferencesKey("traffic_down_total")
+        private val KEY_SELECTIONS = stringPreferencesKey("selected_nodes")
 
         internal fun decodeSettings(raw: String, secret: String): ProxySettings {
             val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrNull() ?: JSONObject()
@@ -309,6 +334,38 @@ class SettingsRepository(
                 arr.put(o)
             }
             return arr.toString()
+        }
+
+        internal fun decodeSelections(raw: String): Map<String, Map<String, String>> {
+            val root = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrNull() ?: return emptyMap()
+            val out = LinkedHashMap<String, Map<String, String>>()
+            val keys = root.keys()
+            while (keys.hasNext()) {
+                val pid = keys.next()
+                val obj = root.optJSONObject(pid) ?: continue
+                val map = LinkedHashMap<String, String>()
+                val gKeys = obj.keys()
+                while (gKeys.hasNext()) {
+                    val g = gKeys.next()
+                    val n = obj.optString(g)
+                    if (g.isNotBlank() && n.isNotBlank()) map[g] = n
+                }
+                if (map.isNotEmpty()) out[pid] = map
+            }
+            return out
+        }
+
+        internal fun encodeSelections(map: Map<String, Map<String, String>>): String {
+            val root = JSONObject()
+            map.forEach { (pid, groups) ->
+                if (pid.isBlank() || groups.isEmpty()) return@forEach
+                val obj = JSONObject()
+                groups.forEach { (g, n) ->
+                    if (g.isNotBlank() && n.isNotBlank()) obj.put(g, n)
+                }
+                if (obj.length() > 0) root.put(pid, obj)
+            }
+            return root.toString()
         }
     }
 }

@@ -1,5 +1,8 @@
 package com.mihomo.tproxy.core
 
+import com.mihomo.tproxy.model.GroupInfo
+import com.mihomo.tproxy.model.NodeInfo
+import com.mihomo.tproxy.model.ProxiesUiState
 import com.mihomo.tproxy.model.ProxySettings
 
 /**
@@ -589,5 +592,299 @@ object ConfigComposer {
             .filterNot { isJunkNode(it.name) }
             .filterNot { node -> keys.any { node.name.contains(it, ignoreCase = true) } }
         return buildConfig(all, s)
+    }
+
+    // ---------------------------------------------------------------- offline preview & probe config
+
+    private val UDP_DEFAULT_PROTOCOLS = setOf("hysteria", "hysteria2", "hy2", "tuic", "wireguard")
+
+    private fun displayProxyType(raw: String): String = when (raw.trim().lowercase()) {
+        "ss", "shadowsocks" -> "Shadowsocks"
+        "ssr", "shadowsocksr" -> "ShadowsocksR"
+        "vmess" -> "VMess"
+        "vless" -> "Vless"
+        "trojan" -> "Trojan"
+        "hysteria" -> "Hysteria"
+        "hysteria2", "hy2" -> "Hysteria2"
+        "tuic" -> "Tuic"
+        "anytls" -> "AnyTLS"
+        "wireguard", "wg" -> "WireGuard"
+        "socks5" -> "Socks5"
+        "http" -> "Http"
+        "snell" -> "Snell"
+        "mieru" -> "Mieru"
+        "ssh" -> "SSH"
+        "" -> "Proxy"
+        else -> raw.trim().replaceFirstChar { it.uppercase() }
+    }
+
+    private fun displayGroupType(raw: String): String = when (raw.trim().lowercase()) {
+        "select" -> "Selector"
+        "url-test" -> "URLTest"
+        "fallback" -> "Fallback"
+        "load-balance" -> "LoadBalance"
+        "relay" -> "Relay"
+        else -> raw.trim().ifBlank { "Selector" }
+    }
+
+    private fun parseInlineList(raw: String): List<String> {
+        val trimmed = raw.trim()
+        val inner = if (trimmed.startsWith("[") && trimmed.endsWith("]")) {
+            trimmed.substring(1, trimmed.length - 1)
+        } else {
+            return emptyList()
+        }
+        val out = mutableListOf<String>()
+        val sb = StringBuilder()
+        var quote = ' '
+        for (c in inner) {
+            if (quote != ' ') {
+                if (c == quote) quote = ' ' else sb.append(c)
+            } else when (c) {
+                '\'', '"' -> quote = c
+                ',' -> {
+                    val v = Yaml.unquote(sb.toString().trim())
+                    if (v.isNotBlank()) out += v
+                    sb.setLength(0)
+                }
+                else -> sb.append(c)
+            }
+        }
+        val tail = Yaml.unquote(sb.toString().trim())
+        if (tail.isNotBlank()) out += tail
+        return out
+    }
+
+    private fun parseProviderPaths(yaml: String): Map<String, String> {
+        val lines = yaml.removePrefix("\uFEFF").lines()
+        val start = lines.indexOfFirst { it.matches(Regex("""^proxy-providers:\s*(?:#.*)?$""")) }
+        if (start < 0) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        var currentName = ""
+        var providerIndent: Int? = null
+        for (i in start + 1 until lines.size) {
+            val line = lines[i]
+            if (line.isBlank() || line.trimStart().startsWith("#")) continue
+            if (!line.startsWith(" ") && !line.startsWith("\t")) break
+            val indent = line.takeWhile { it == ' ' || it == '\t' }.length
+            val trimmed = line.trimStart()
+            if (providerIndent == null || indent <= providerIndent) {
+                val colon = trimmed.indexOf(':')
+                if (colon <= 0) continue
+                providerIndent = indent
+                currentName = Yaml.unquote(trimmed.substring(0, colon).trim())
+                val rest = trimmed.substring(colon + 1).trim()
+                if (rest.startsWith("{")) {
+                    val pathVal = Yaml.flowFields("- $rest")?.get("path")
+                    if (!pathVal.isNullOrBlank()) out[currentName] = Yaml.unquote(pathVal)
+                }
+            } else if (currentName.isNotBlank() && trimmed.startsWith("path:")) {
+                val pathVal = Yaml.unquote(trimmed.removePrefix("path:").substringBefore(" #").trim())
+                if (pathVal.isNotBlank()) out[currentName] = pathVal
+            }
+        }
+        return out
+    }
+
+    private fun parseGroupUseProviders(block: String): List<String> {
+        if (Yaml.isFlow(block)) {
+            val raw = Yaml.flowFields(block)?.get("use") ?: return emptyList()
+            return parseInlineList(raw)
+        }
+        val lines = block.lines()
+        val idx = lines.indexOfFirst { it.trimStart().matches(Regex("""^use:\s*.*$""")) }
+        if (idx < 0) return emptyList()
+        val after = lines[idx].substringAfter("use:").substringBefore(" #").trim()
+        if (after.startsWith("[")) return parseInlineList(after)
+        val out = mutableListOf<String>()
+        val keyIndent = lines[idx].takeWhile { it == ' ' || it == '\t' }.length
+        for (i in idx + 1 until lines.size) {
+            val line = lines[i]
+            if (line.isBlank() || line.trimStart().startsWith("#")) continue
+            val indent = line.takeWhile { it == ' ' || it == '\t' }.length
+            val trimmed = line.trimStart()
+            if (indent <= keyIndent && !trimmed.startsWith("-")) break
+            if (trimmed.startsWith("-")) {
+                val item = Yaml.unquote(trimmed.removePrefix("-").substringBefore(" #").trim())
+                if (item.isNotBlank()) out += item
+            }
+        }
+        return out
+    }
+
+    private fun parseGroupMembers(
+        block: String,
+        allNodeNames: List<String>,
+        providerNodesByName: Map<String, List<String>>
+    ): List<String> {
+        val explicit = mutableListOf<String>()
+        if (Yaml.isFlow(block)) {
+            val fields = Yaml.flowFields(block).orEmpty()
+            fields["proxies"]?.let { explicit += parseInlineList(it) }
+        } else {
+            val lines = block.lines()
+            val idx = lines.indexOfFirst { it.trimStart().matches(Regex("""^proxies:\s*.*$""")) }
+            if (idx >= 0) {
+                val after = lines[idx].substringAfter("proxies:").substringBefore(" #").trim()
+                if (after.startsWith("[")) {
+                    explicit += parseInlineList(after)
+                } else {
+                    val keyIndent = lines[idx].takeWhile { it == ' ' || it == '\t' }.length
+                    for (i in idx + 1 until lines.size) {
+                        val line = lines[i]
+                        if (line.isBlank() || line.trimStart().startsWith("#")) continue
+                        val indent = line.takeWhile { it == ' ' || it == '\t' }.length
+                        val trimmed = line.trimStart()
+                        if (indent <= keyIndent && !trimmed.startsWith("-")) break
+                        if (trimmed.startsWith("-")) {
+                            val item = Yaml.unquote(trimmed.removePrefix("-").substringBefore(" #").trim())
+                            if (item.isNotBlank()) explicit += item
+                        }
+                    }
+                }
+            }
+        }
+
+        val usedProviders = parseGroupUseProviders(block)
+        val fromProviders = if (usedProviders.isEmpty()) {
+            emptyList()
+        } else {
+            usedProviders.flatMap { providerNodesByName[it].orEmpty() }
+        }
+
+        val includeAll = Yaml.field(block, "include-all").equals("true", ignoreCase = true) ||
+            Yaml.field(block, "include-all-proxies").equals("true", ignoreCase = true)
+        if (!includeAll && fromProviders.isEmpty()) return explicit.distinct()
+
+        val filterPattern = Yaml.field(block, "filter").takeIf { it.isNotBlank() }?.let {
+            runCatching { Regex(it) }.getOrNull()
+        }
+        val excludePattern = Yaml.field(block, "exclude-filter").takeIf { it.isNotBlank() }?.let {
+            runCatching { Regex(it) }.getOrNull()
+        }
+        fun matchesFilter(name: String): Boolean =
+            (filterPattern == null || filterPattern.containsMatchIn(name)) &&
+                (excludePattern == null || !excludePattern.containsMatchIn(name))
+
+        val dynamic = buildList {
+            if (includeAll) addAll(allNodeNames.filter(::matchesFilter))
+            if (fromProviders.isNotEmpty()) addAll(fromProviders.filter(::matchesFilter))
+        }
+        return (explicit + dynamic).distinct()
+    }
+
+    private fun parseNodeInfosFromBlocks(
+        blocks: List<String>,
+        previousDelays: Map<String, Pair<Int, Boolean>>
+    ): List<NodeInfo> = blocks.mapNotNull { block ->
+        val name = Yaml.field(block, "name").ifBlank { return@mapNotNull null }
+        val rawType = Yaml.field(block, "type")
+        val udpField = Yaml.field(block, "udp")
+        val udp = when {
+            udpField.equals("true", ignoreCase = true) -> true
+            udpField.equals("false", ignoreCase = true) -> false
+            else -> rawType.trim().lowercase() in UDP_DEFAULT_PROTOCOLS
+        }
+        val prev = previousDelays[name]
+        NodeInfo(
+            name = name,
+            type = displayProxyType(rawType),
+            delay = prev?.first ?: 0,
+            alive = prev?.second ?: true,
+            udp = udp
+        )
+    }
+
+    /**
+     * Parses a composed Mihomo YAML into [ProxiesUiState] completely in memory so the UI can
+     * display nodes/groups immediately when the proxy is stopped or right as the user switches
+     * subscriptions, without waiting for the core to start or hot-reload.
+     */
+    fun parseProxiesPreview(
+        yaml: String,
+        savedSelections: Map<String, String> = emptyMap(),
+        previousDelays: Map<String, Pair<Int, Boolean>> = emptyMap(),
+        providerResolver: (String) -> String? = { null }
+    ): ProxiesUiState {
+        val inlineNodes = parseNodeInfosFromBlocks(Yaml.proxyBlocks(yaml), previousDelays)
+        val nodeByName = LinkedHashMap<String, NodeInfo>()
+        inlineNodes.forEach { nodeByName.putIfAbsent(it.name, it) }
+
+        val providerNodesByName = LinkedHashMap<String, List<String>>()
+        val providerPaths = parseProviderPaths(yaml)
+        providerPaths.forEach { (providerName, relPath) ->
+            val rawProvider = providerResolver(relPath) ?: return@forEach
+            val expanded = ShareLinks.expand(rawProvider)
+            val blocks = if (ShareLinks.looksLikeLinks(expanded)) {
+                ShareLinks.toBlocks(expanded)
+            } else {
+                Yaml.proxyBlocks(expanded)
+            }
+            val parsed = parseNodeInfosFromBlocks(blocks, previousDelays)
+            providerNodesByName[providerName] = parsed.map { it.name }.distinct()
+            parsed.forEach { nodeByName.putIfAbsent(it.name, it) }
+        }
+
+        val nodes = nodeByName.values.toList()
+        val allNodeNames = nodes.map { it.name }
+        val groups = Yaml.groupBlocks(yaml).mapNotNull { block ->
+            val name = Yaml.field(block, "name").ifBlank { return@mapNotNull null }
+            val type = displayGroupType(Yaml.field(block, "type"))
+            val members = parseGroupMembers(block, allNodeNames, providerNodesByName)
+            val saved = savedSelections[name]?.takeIf { it in members }
+            val now = saved
+                ?: members.firstOrNull { !isJunkNode(it) }
+                ?: members.firstOrNull().orEmpty()
+            GroupInfo(name = name, type = type, now = now, nodes = members)
+        }
+        val order = { g: GroupInfo ->
+            when {
+                g.name == TARGET -> 0
+                g.name == "GLOBAL" -> 9
+                g.type == "Selector" -> 1
+                g.name == AUTO -> 2
+                else -> 3
+            }
+        }
+        return ProxiesUiState(groups = groups.sortedBy(order), nodes = nodes)
+    }
+
+    /**
+     * Converts a runnable config into a zero-TUN, zero-routing controller-only config for
+     * on-demand latency probing while the transparent proxy is turned off.
+     */
+    fun toProbeConfig(
+        yaml: String,
+        s: ProxySettings,
+        controllerPort: Int = 19090,
+        dnsPort: Int = 11053
+    ): String {
+        val stripped = Yaml.stripManaged(yaml).trim()
+        val b = StringBuilder()
+        b.append("# managed-by: tunclash-probe\n")
+        b.append("allow-lan: false\n")
+        b.append("bind-address: 127.0.0.1\n")
+        b.append("mode: rule\n")
+        b.append("log-level: warning\n")
+        b.append("ipv6: true\n")
+        b.append("unified-delay: true\n")
+        b.append("tcp-concurrent: true\n")
+        b.append("find-process-mode: off\n")
+        b.append("external-controller: 127.0.0.1:").append(controllerPort).append("\n")
+        b.append("secret: ").append(Yaml.quote(s.secret)).append("\n")
+        b.append("geodata-mode: false\n")
+        b.append("geo-auto-update: false\n")
+        b.append("profile:\n  store-selected: false\n  store-fake-ip: false\n")
+        b.append("tun:\n  enable: false\n")
+        b.append("dns:\n")
+        b.append("  enable: true\n")
+        b.append("  listen: 127.0.0.1:").append(dnsPort).append("\n")
+        b.append("  ipv6: ").append(s.ipv6).append("\n")
+        b.append("  enhanced-mode: normal\n")
+        b.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  proxy-server-nameserver:\n    - \"https://dns.alidns.com/dns-query\"\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  nameserver:\n    - \"https://dns.alidns.com/dns-query\"\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("\n").append(stripped).append("\n")
+        return b.toString()
     }
 }

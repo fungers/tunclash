@@ -328,7 +328,7 @@ fun HomeScreen(
             ) {
                 Button(
                     onClick = { if (speedTest.running) vm.cancelSpeedTest() else vm.speedTestAll() },
-                    enabled = state.coreRunning || speedTest.running,
+                    enabled = (proxies.groups.isNotEmpty() && proxies.nodes.isNotEmpty()) || state.coreRunning || speedTest.running,
                     modifier = Modifier
                         .weight(1f)
                         .height(44.dp),
@@ -346,7 +346,8 @@ fun HomeScreen(
                     Spacer(Modifier.width(6.dp))
                     Text(
                         text = when {
-                            speedTest.running -> "${speedTest.done}/${speedTest.total} 取消"
+                            speedTest.running && speedTest.total > 0 -> "${speedTest.done}/${speedTest.total} 取消"
+                            speedTest.running -> "准备测速…"
                             else -> "一键测速"
                         },
                         style = MaterialTheme.typography.labelLarge,

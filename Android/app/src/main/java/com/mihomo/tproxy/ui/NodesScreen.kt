@@ -78,6 +78,7 @@ fun NodesScreen(vm: NodesViewModel) {
 
     var query by remember { mutableStateOf("") }
     var groupIndex by remember { mutableIntStateOf(0) }
+    var lastGroupName by remember { mutableStateOf("") }
     var sortByDelay by remember { mutableStateOf(false) }
     var onlyAlive by remember { mutableStateOf(false) }
 
@@ -86,6 +87,12 @@ fun NodesScreen(vm: NodesViewModel) {
     val view = LocalView.current
 
     val groups = proxies.groups
+    val groupNamesKey = remember(groups) { groups.map { it.name } }
+    LaunchedEffect(groupNamesKey) {
+        val matched = if (lastGroupName.isNotBlank()) groups.indexOfFirst { it.name == lastGroupName } else -1
+        groupIndex = if (matched >= 0) matched else 0
+        lastGroupName = groups.getOrNull(groupIndex)?.name.orEmpty()
+    }
     if (groupIndex >= groups.size) groupIndex = 0
     val group = groups.getOrNull(groupIndex)
     val nodeMap = remember(proxies.nodes) { proxies.nodes.associateBy { it.name } }
@@ -132,7 +139,7 @@ fun NodesScreen(vm: NodesViewModel) {
                     if (speedTest.running) vm.cancelSpeedTest()
                     else group?.let { vm.speedTestGroup(it.name) }
                 },
-                enabled = (core.coreRunning && group != null) || speedTest.running,
+                enabled = (group != null && proxies.nodes.isNotEmpty()) || speedTest.running,
                 shape = CircleShape,
                 contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp)
             ) {
@@ -143,7 +150,11 @@ fun NodesScreen(vm: NodesViewModel) {
                 }
                 Spacer(Modifier.width(6.dp))
                 Text(
-                    text = if (speedTest.running) "${speedTest.done}/${speedTest.total} 取消" else "全部测速",
+                    text = when {
+                        speedTest.running && speedTest.total > 0 -> "${speedTest.done}/${speedTest.total} 取消"
+                        speedTest.running -> "准备测速…"
+                        else -> "全部测速"
+                    },
                     style = MaterialTheme.typography.labelLarge,
                     maxLines = 1
                 )
@@ -180,7 +191,10 @@ fun NodesScreen(vm: NodesViewModel) {
                             .clickable(
                                 interactionSource = interaction,
                                 indication = ripple(color = fg),
-                                onClick = { groupIndex = idx }
+                                onClick = {
+                                    groupIndex = idx
+                                    lastGroupName = g.name
+                                }
                             )
                             .padding(horizontal = 14.dp, vertical = 9.dp)
                     ) {
@@ -308,7 +322,7 @@ fun NodesScreen(vm: NodesViewModel) {
                         info = info,
                         selected = selected,
                         testing = name in testingNodes,
-                        onTestDelay = if (info != null && core.coreRunning) {
+                        onTestDelay = if (info != null) {
                             {
                                 view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                                 vm.testSingleNode(name)
