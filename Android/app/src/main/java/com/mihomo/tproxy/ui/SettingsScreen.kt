@@ -26,6 +26,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
@@ -213,6 +214,29 @@ fun SettingsScreen(
                 leadingIcon = Icons.AutoMirrored.Rounded.Rule,
                 position = ExpressiveItemPosition.MIDDLE,
                 onClick = onOpenRules
+            )
+            ExpressiveListItem(
+                title = "节点异常自动切换",
+                subtitle = if (s.autoFailover) {
+                    "已开启 · 节点连续异常时自动优选同地区节点，全失效自动更新订阅"
+                } else {
+                    "已关闭 · 仅手动切换或依赖策略组自带测速"
+                },
+                leadingIcon = Icons.Rounded.AutoAwesome,
+                position = ExpressiveItemPosition.MIDDLE,
+                trailing = {
+                    ExpressiveSwitch(
+                        checked = s.autoFailover,
+                        onCheckedChange = { vm.setAutoFailover(it) }
+                    )
+                }
+            )
+            ExpressiveListItem(
+                title = "订阅定时自动更新",
+                subtitle = subUpdateLabel(s.subUpdateHours),
+                leadingIcon = Icons.Rounded.Update,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { dialog = "subint" }
             )
             ExpressiveListItem(
                 title = "聚合节点过滤",
@@ -872,6 +896,20 @@ fun SettingsScreen(
             { dialog = null }
         ) { vm.applySettings(s.copy(adUpdateHours = it.toIntOrNull() ?: 24)) }
 
+        "subint" -> ChoiceDialog(
+            "订阅定时自动更新",
+            listOf(
+                "0" to "关闭（仅手动更新）",
+                "6" to "每 6 小时",
+                "12" to "每 12 小时",
+                "24" to "每 24 小时（推荐 · 仅联网静默更新）",
+                "48" to "每 2 天",
+                "168" to "每周"
+            ),
+            s.subUpdateHours.toString(),
+            { dialog = null }
+        ) { vm.setSubUpdateHours(it.toIntOrNull() ?: 24) }
+
         "dns" -> ChoiceDialog(
             "DNS 服务器",
             listOf(
@@ -886,9 +924,9 @@ fun SettingsScreen(
         "stack" -> ChoiceDialog(
             "TUN 协议栈",
             listOf(
-                "mixed" to "Mixed（推荐）",
-                "gvisor" to "gVisor（兼容性最好）",
-                "system" to "System（性能最好）"
+                "mixed" to "Mixed（推荐 · 兼顾 TCP 速度与 UDP 稳定性）",
+                "gvisor" to "gVisor（兼容性最强 · 适合白名单分应用）",
+                "system" to "System（纯内核态 · 部分机型 UDP 易受限）"
             ),
             s.tunStack,
             { dialog = null }
@@ -1023,6 +1061,12 @@ private fun ruleLabel(r: String) = when (r) {
     "global" -> "全局代理"
     "direct" -> "全局直连"
     else -> "智能分流"
+}
+
+private fun subUpdateLabel(hours: Int) = when {
+    hours <= 0 -> "已关闭（仅手动更新）"
+    hours == 24 -> "每 24 小时（推荐 · 仅联网静默更新）"
+    else -> "每 $hours 小时 · 仅联网静默更新"
 }
 
 private fun dnsLabel(d: String) = when (d) {

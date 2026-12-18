@@ -289,6 +289,21 @@ class CoreManager(private val ctx: Context) {
         }
     }
 
+    /** Syncs the smart node failover toggle with root-side `ctl.sh netwatch` (default enabled). */
+    fun syncAutoFailoverFlag(enabled: Boolean) {
+        if (enabled) {
+            RootShell.exec("rm -f $DIR/no_auto_failover", 8)
+        } else {
+            RootShell.exec("touch $DIR/no_auto_failover", 8)
+        }
+    }
+
+    /** Mirrors the scheduled subscription interval (hours, 0=off) so module scripts stay synced. */
+    fun syncSubUpdateHours(hours: Int) {
+        val safe = if (hours <= 0) 0 else hours.coerceIn(1, 168)
+        pushBytes("$DIR/sub_update_hours", "$safe\n".toByteArray(), 0b110100100)
+    }
+
     fun setBootStart(enabled: Boolean, settings: ProxySettings): Boolean {
         if (!enabled) {
             RootShell.exec("rm -f $BOOT_SCRIPT " + DIR + "/auto_start")
@@ -311,7 +326,7 @@ class CoreManager(private val ctx: Context) {
             sleep 2
             n=0
             while [ ${'$'}n -lt 30 ]; do
-              if ip -4 rule show 2>/dev/null | grep -qE '^31000:.*lookup|lookup (wlan0|wifi|rmnet|v4-rmnet|ccmni|wwan|pdp|eth|usb|rndis)'; then break; fi
+              if ip -4 rule show 2>/dev/null | grep -qE '^(31000|22000):.*lookup|lookup (wlan0|wifi|rmnet|v4-rmnet|ccmni|wwan|pdp|eth|usb|rndis)'; then break; fi
               sleep 1
               n=${'$'}((n+1))
             done
@@ -336,6 +351,58 @@ class CoreManager(private val ctx: Context) {
 
     /** Re-applies hotspot/tethering iif bypass rules after a config reload rebuilds TUN rules. */
     fun syncTetherBypass(): Boolean = RootShell.exec("sh $CTL sync-tether", 10).ok
+
+    /** Ensures the kernel-level pref 8920 self-bypass rule (routing-mark 0x1000000) is installed. */
+    fun syncSelfBypass(): Boolean = RootShell.exec("sh $CTL sync-self-bypass", 10).ok
+
+    /**
+     * Returns true when Mihomo's routing-mark (16777216) plus kernel pref 8920 bypass and
+     * standard Android Netd default-network routing (pref 31000 on Android 12+, pref 22000 on
+     * Android 8-11, or a main default route) are all verified active on this device.
+     *
+     * When true, leaving `interface-name` empty lets outbound sockets follow kernel default
+     * network switches in 0ms without stale SO_BINDTODEVICE ENETUNREACH storms.
+     */
+    fun isMarkRoutingReady(liveConfig: org.json.JSONObject? = null): Boolean {
+        if (liveConfig != null && liveConfig.optInt("routing-mark", 0) != NetworkRecovery.SELF_ROUTING_MARK) {
+            return false
+        }
+        val cmd = """
+            r4="$(ip -4 rule show 2>/dev/null)"
+            r6="$(ip -6 rule show 2>/dev/null)"
+            printf '%s\n' "${'$'}r4" | grep -q '^8920:' || exit 1
+            if printf '%s\n' "${'$'}r6" | grep -q '^9010:'; then
+              printf '%s\n' "${'$'}r6" | grep -q '^8920:' || exit 1
+            fi
+            if printf '%s\n%s\n' "${'$'}r4" "${'$'}r6" | grep -Eq '^(31000|22000):.*fwmark 0x0/0xffff.*lookup'; then
+              echo yes; exit 0
+            fi
+            if ip -4 route show table main 2>/dev/null | grep -q '^default ' || ip -6 route show table main 2>/dev/null | grep -q '^default '; then
+              echo yes; exit 0
+            fi
+            exit 1
+        """.trimIndent()
+        return RootShell.exec(cmd, 8).out.contains("yes")
+    }
+
+    /**
+     * Returns the YAML path to pass to `PUT /configs`.
+     * When [markRouting] is active, reloads [CONFIG] directly (keeping `interface-name` empty so
+     * outbound sockets follow kernel pref 8920 -> pref 31000/22000 in 0ms). On fallback ROMs
+     * without mark routing, creates a temporary reload YAML with `interface-name` pre-pinned.
+     */
+    fun prepareReloadConfig(iface: String, markRouting: Boolean = false): String {
+        if (markRouting) return CONFIG
+        val safe = iface.takeIf { NetworkRecovery.isPhysicalUplink(it) } ?: return CONFIG
+        val target = "$DIR/data/.reload.yaml"
+        val cmd = "mkdir -p $DIR/data && { printf 'interface-name: \"%s\"\\n' '$safe'; " +
+            "grep -v '^interface-name:' '$CONFIG' 2>/dev/null; } > '$target' && chmod 644 '$target'"
+        return if (RootShell.exec(cmd, 8).ok) target else CONFIG
+    }
+
+    fun cleanupReloadConfig() {
+        RootShell.exec("rm -f '$DIR/data/.reload.yaml'", 6)
+    }
 
     /** Reads the last uplink token (`iface|ip`) written by `ctl.sh` netwatch/pin_uplink. */
     fun readLastUplinkToken(): String? =

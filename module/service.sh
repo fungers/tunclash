@@ -16,10 +16,10 @@ while [ $n -lt 60 ]; do
 done
 sleep 2
 
-# 2) Wait for any physical uplink route (up to 30s; Android 10..17 compatible).
+# 2) Wait for any physical uplink route (up to 30s; Android 8..17 compatible).
 n=0
 while [ $n -lt 30 ]; do
-  if ip -4 rule show 2>/dev/null | grep -qE '^31000:.*lookup|lookup (wlan0|wifi|rmnet|v4-rmnet|ccmni|wwan|pdp|eth|usb|rndis)'; then
+  if ip -4 rule show 2>/dev/null | grep -qE '^(31000|22000):.*lookup|lookup (wlan0|wifi|rmnet|v4-rmnet|ccmni|wwan|pdp|eth|usb|rndis)'; then
     break
   fi
   sleep 1

@@ -233,6 +233,8 @@ class SettingsViewModel(
         )
     }
     fun setNotifyNetworkSwitch(enabled: Boolean) = coreRepo.setNotifyNetworkSwitch(enabled)
+    fun setSubUpdateHours(hours: Int) = coreRepo.setSubUpdateHours(hours)
+    fun setAutoFailover(enabled: Boolean) = coreRepo.setAutoFailover(enabled)
     fun boostBackgroundKeepAlive(includeDeviceIdle: Boolean = false, onDone: (Boolean) -> Unit = {}) =
         coreRepo.boostBackgroundKeepAlive(includeDeviceIdle, onDone)
     fun checkCoreUpdate() = coreRepo.checkCoreUpdate()
