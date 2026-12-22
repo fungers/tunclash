@@ -48,6 +48,15 @@ object BackgroundKeepAlive {
         return launchFirst(ctx, candidates)
     }
 
+    fun openBatteryOptimizationSettings(ctx: Context): Boolean {
+        val pkgUri = Uri.parse("package:${ctx.packageName}")
+        val candidates = listOf(
+            Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS),
+            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+        )
+        return launchFirst(ctx, candidates)
+    }
+
     /**
      * Reinforces Android's Doze whitelist and background run appops via root so
      * aggressive OEM tombstones (ColorOS / realme UI / HyperOS / OriginOS) are less
@@ -61,6 +70,27 @@ object BackgroundKeepAlive {
         val cmd = "${idleCmd}cmd appops set $pkg RUN_IN_BACKGROUND allow 2>/dev/null; " +
             "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null; echo ok"
         return RootShell.exec(cmd, 8).out.contains("ok")
+    }
+
+    /**
+     * Toggles Android's Doze battery-optimization whitelist and background run appops via root.
+     * Returns the live [isIgnoringBatteryOptimizations] state after applying the change.
+     */
+    fun setRootBackgroundUnrestricted(ctx: Context, enabled: Boolean): Boolean {
+        if (!RootShell.hasRoot()) return isIgnoringBatteryOptimizations(ctx)
+        val pkg = ctx.packageName
+        if (!pkg.matches(Regex("[A-Za-z0-9._]{3,128}"))) return isIgnoringBatteryOptimizations(ctx)
+        val cmd = if (enabled) {
+            "dumpsys deviceidle whitelist +$pkg 2>/dev/null; " +
+                "cmd appops set $pkg RUN_IN_BACKGROUND allow 2>/dev/null; " +
+                "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null"
+        } else {
+            "dumpsys deviceidle whitelist -$pkg 2>/dev/null; " +
+                "cmd appops set $pkg RUN_IN_BACKGROUND default 2>/dev/null; " +
+                "cmd appops set $pkg RUN_ANY_IN_BACKGROUND default 2>/dev/null"
+        }
+        RootShell.exec(cmd, 8)
+        return isIgnoringBatteryOptimizations(ctx)
     }
 
     private fun launchFirst(ctx: Context, intents: List<Intent>): Boolean {

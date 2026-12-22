@@ -634,33 +634,39 @@ fun SettingsScreen(
                     )
                 }
             )
+            val toggleBatteryUnrestricted: (Boolean) -> Unit = { wantOn ->
+                vm.setBackgroundUnrestricted(wantOn) { actual ->
+                    batteryUnrestricted = actual
+                    if (wantOn) {
+                        if (actual) {
+                            vm.emitMessage("已开启后台电池无限制")
+                        } else {
+                            BackgroundKeepAlive.requestIgnoreBatteryOptimizations(ctx)
+                        }
+                    } else {
+                        if (!actual) {
+                            vm.emitMessage("已关闭后台电池无限制（恢复系统省电）")
+                        } else {
+                            BackgroundKeepAlive.openBatteryOptimizationSettings(ctx)
+                            vm.emitMessage("请在系统设置中切回默认省电策略")
+                        }
+                    }
+                }
+            }
             ExpressiveListItem(
                 title = "后台电池无限制",
                 subtitle = if (batteryUnrestricted) {
-                    "已允许后台无限制运行 · 切网守护不易被冻结"
+                    "已开启 · 允许后台无限制运行，切网与节点自切不易被冻结"
                 } else {
-                    "当前受系统省电限制 · 点此设为无限制并 Root 加固"
+                    "已关闭 · 受系统省电限制，点击开启可防止后台守护被冻结"
                 },
                 leadingIcon = Icons.Rounded.BatteryChargingFull,
                 position = ExpressiveItemPosition.MIDDLE,
-                onClick = {
-                    if (!batteryUnrestricted) {
-                        BackgroundKeepAlive.requestIgnoreBatteryOptimizations(ctx)
-                        vm.boostBackgroundKeepAlive(includeDeviceIdle = true) { ok ->
-                            batteryUnrestricted = BackgroundKeepAlive.isIgnoringBatteryOptimizations(ctx)
-                            if (ok) vm.emitMessage("已通过 Root 加入后台运行白名单")
-                        }
-                    } else {
-                        vm.boostBackgroundKeepAlive(includeDeviceIdle = false) { ok ->
-                            vm.emitMessage(if (ok) "后台保活策略已加固" else "已开启后台电池无限制")
-                        }
-                    }
-                },
+                onClick = { toggleBatteryUnrestricted(!batteryUnrestricted) },
                 trailing = {
-                    TonalBadge(
-                        text = if (batteryUnrestricted) "无限制" else "受限",
-                        containerColor = if (batteryUnrestricted) status.okContainer else status.warnContainer,
-                        contentColor = if (batteryUnrestricted) status.onOkContainer else status.onWarnContainer
+                    ExpressiveSwitch(
+                        checked = batteryUnrestricted,
+                        onCheckedChange = toggleBatteryUnrestricted
                     )
                 }
             )

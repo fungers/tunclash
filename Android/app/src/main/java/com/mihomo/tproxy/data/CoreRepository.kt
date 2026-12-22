@@ -699,6 +699,13 @@ class CoreRepository(
         }
     }
 
+    fun setBackgroundUnrestricted(enabled: Boolean, onDone: (Boolean) -> Unit = {}) {
+        scope.launch {
+            val nowUnrestricted = BackgroundKeepAlive.setRootBackgroundUnrestricted(app, enabled)
+            withContext(Dispatchers.Main) { onDone(nowUnrestricted) }
+        }
+    }
+
     fun refreshStatus(light: Boolean = false) {
         val apiVersion = api.version()
         val running = apiVersion != null || core.status()
@@ -906,10 +913,21 @@ class CoreRepository(
             val mode = desiredMode()
             applySavedSelectionsTo(api, settingsRepo.activeId.value, mode)
             api.setMode(mode)
-            _coreState.update { it.copy(startedAt = System.currentTimeMillis(), paused = false, mode = mode) }
+            val liveVer = api.version().orEmpty()
+            _coreState.update {
+                it.copy(
+                    coreRunning = true,
+                    version = liveVer.ifBlank { it.version },
+                    startedAt = System.currentTimeMillis(),
+                    paused = false,
+                    mode = mode
+                )
+            }
+            lastIpNodeKey = ""
+            _outboundIpState.value = OutboundIpState(loading = true, viaProxy = mode != "direct")
             if (isForeground) startStreams()
             refreshProxies()
-            checkOutboundIp()
+            checkOutboundIp(delayMs = 250L)
             return true
         }
         return true
@@ -930,9 +948,13 @@ class CoreRepository(
                     if (!running) {
                         startEngineLocked()
                     } else if (settingsRepo.paused.value) {
-                        if (api.setMode(desiredMode())) {
+                        val desired = desiredMode()
+                        if (api.setMode(desired)) {
                             settingsRepo.setPaused(false)
                             core.clearPauseFlag()
+                            _coreState.update { it.copy(coreRunning = true, paused = false, mode = desired) }
+                            lastIpNodeKey = ""
+                            checkOutboundIp(delayMs = 150L)
                         }
                     }
                     refreshStatus(light = true)
@@ -1166,9 +1188,12 @@ class CoreRepository(
         }
         if (reloaded) {
             settingsRepo.updateSettings(s)
-            // Wait for sing-tun to finish recreating mihomo0 before PATCH /configs;
-            // patching mid-init can tear down the TUN adapter permanently.
-            delay(1200)
+            // Re-assert pref 8920 immediately while sing-tun rebuilds mihomo0 so mihomo's own
+            // outbound sockets never stall during the hot-reload window.
+            core.syncSelfBypass()
+            delay(400)
+            core.syncSelfBypass()
+            delay(800)
             if (tunChanged && !core.isTunHealthy()) {
                 // Rare hot-reload TUN tear-down recovery: perform a clean cold restart so
                 // per-app apps (such as browsers) never stall on broken policy rules.
@@ -1423,9 +1448,12 @@ class CoreRepository(
                         core.cleanupReloadConfig()
                     }
                     if (reloaded) {
-                        // Give sing-tun / providers time to settle before touching /configs again;
-                        // patching mid-init causes interface-name/TUN races and DNS stalls.
-                        delay(1000L)
+                        // Re-assert pref 8920 immediately while sing-tun rebuilds mihomo0 so
+                        // outbound dials and DNS never stall during subscription switches.
+                        core.syncSelfBypass()
+                        delay(400L)
+                        core.syncSelfBypass()
+                        delay(600L)
                     }
                     if (!reloaded || !core.isTunHealthy()) {
                         expectingStop = true
@@ -2133,7 +2161,8 @@ class CoreRepository(
             if (delayMs > 0L) delay(delayMs)
             if (seq != ipCheckSeq.get()) return@launch
             val st = _coreState.value
-            val useProxy = st.connected && st.mode != "direct"
+            val liveConnected = st.connected || (!settingsRepo.paused.value && api.version() != null)
+            val useProxy = liveConnected && st.mode != "direct"
             _outboundIpState.update { it.copy(loading = true, error = "", viaProxy = useProxy) }
             val result = if (useProxy) {
                 val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 7890))

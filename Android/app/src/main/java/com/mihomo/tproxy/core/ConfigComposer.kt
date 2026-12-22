@@ -127,10 +127,13 @@ object ConfigComposer {
         }
         b.append("mode: ").append(cfgMode).append("\n")
         b.append("log-level: ").append(s.logLevel).append("\n")
-        // Match core outbound IPv6 to the user's toggle so disabling IPv6 also stops mihomo
-        // from doubling DNS queries with unused AAAA lookups; TUN stays dual-stack with
-        // IP-CIDR6,::/0,REJECT so app IPv6 doesn't leak and IMS/VoLTE stays untouched.
-        b.append("ipv6: ").append(s.ipv6).append("\n")
+        // Keep top-level ipv6: true so sing-tun always installs IPv6 TUN routes & ip -6 rules
+        // for proxied/whitelisted apps; otherwise on dual-stack 5G networks, app IPv6 traffic
+        // bypasses mihomo0 completely and stalls directly against the firewall. When s.ipv6 is
+        // false, dns.ipv6 stays false (+ #disable-ipv6=true on domestic DNS to avoid AAAA storms)
+        // and ip6tables -o mihomo0 REJECT + IP-CIDR6,::/0,REJECT immediately bounce app IPv6 to
+        // IPv4 without touching IMS/VoLTE.
+        b.append("ipv6: true\n")
         // Bit 24 (0x1000000) sits cleanly above Android Netd's fwmark bits (0..19) and below
         // ADBlocker's marks (bits 26..27); paired with ctl.sh pref 8920 bypass it guarantees
         // mihomo's own sockets never loop back into mihomo0 even while offline / switching.
