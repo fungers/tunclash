@@ -1,5 +1,13 @@
 # Changelog
 
+## v1.8.3
+
+**彻底根治分应用代理容易无网、跨应用 Fake-IP 投毒与模式切换脏状态残留**
+
+- **分应用模式自动启用 `redir-host` + 防污染 `fallback` DNS**：由于 Root TUN 没有独立 VpnService `netId`，所有应用共享 Android `netd` DNS 缓存；开启分应用代理（白名单或黑名单）时改用真实 IP 解析（`redir-host` + `respect-rules: true` + `1.1.1.1` / `8.8.8.8` 纯 IP DoH `fallback`），彻底杜绝 `198.18.x.x` 假 IP 泄漏给未勾选应用导致掉入基站黑洞；切回「全部应用」仍保留 `fake-ip` 秒开体验
+- **新增内核 `pref 8995` Fake-IP 防黑洞兜底规则**：代理运行期间若有任何残留的 `198.18.0.0/16` 请求来自未代理应用，自动兜回 `mihomo0` 处理，绝不发往基站断流；停止内核时一并清理
+- **切换分应用模式改用干净冷重启 + 清空系统 `netd` DNS 缓存**：在「全部应用 / 分应用」或「白名单 / 黑名单」间切换时执行干净重启（避免 sing-tun 热改大量 UID 规则残留脏状态）；启停、热重载、切订阅与切网重绑时同步调用 `ndc resolver flushdefaultif` / `flushnet` 清空共享 DNS 缓存
+
 ## v1.8.2
 
 **彻底修复 5G 下直连 DNS 5 秒超时断网、默认切换最稳 gVisor 协议栈，并强化热重载与节点自动切换兜底**

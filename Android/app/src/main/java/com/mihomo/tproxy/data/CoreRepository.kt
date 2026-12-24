@@ -1216,6 +1216,26 @@ class CoreRepository(
             emitMessage("设置已保存，启动内核后生效")
             return@withLock true
         }
+        val perAppModeChanged = prevSettings.perAppEnabled != s.perAppEnabled ||
+            (s.perAppEnabled && prevSettings.perAppWhitelist != s.perAppWhitelist)
+        if (perAppModeChanged) {
+            // Switching between global/per-app or whitelist/blacklist flips BOTH sing-tun UID
+            // rules (include-uid <-> exclude-uid) and DNS mode (fake-ip <-> redir-host). A clean
+            // cold restart plus Android netd cache flush avoids stale rule/cache poisoning.
+            settingsRepo.updateSettings(s)
+            expectingStop = true
+            try { core.stop() } finally { expectingStop = false }
+            delay(300)
+            if (!startEngineLocked()) {
+                previousConfigRestore(previous)
+                settingsRepo.updateSettings(prevSettings)
+                emitMessage("切换分应用模式失败，已恢复原配置")
+                return@withLock false
+            }
+            core.flushAndroidDns()
+            emitMessage("分应用模式已生效")
+            return@withLock true
+        }
         val tunChanged = prevSettings.perAppEnabled != s.perAppEnabled ||
             prevSettings.perAppWhitelist != s.perAppWhitelist ||
             prevSettings.perAppPackages != s.perAppPackages ||
@@ -1252,6 +1272,7 @@ class CoreRepository(
             alignOutboundRouting()
             api.closeAllConnections()
             api.flushDnsCache()
+            core.flushAndroidDns()
             if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
             emitMessage("配置已热重载")
             return@withLock true
@@ -1513,6 +1534,7 @@ class CoreRepository(
                         val mode = desiredMode()
                         applySavedSelectionsTo(api, id, mode)
                         api.closeAllConnections()
+                        core.flushAndroidDns()
                         val modeApplied = if (liveCfg?.optString("mode") == mode) true else api.setMode(mode)
                         if (modeApplied) _coreState.update { it.copy(mode = mode, paused = false) }
                     }

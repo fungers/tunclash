@@ -153,7 +153,8 @@ object ConfigComposer {
         b.append("secret: ").append(Yaml.quote(s.secret)).append("\n")
         b.append("geodata-mode: false\n")
         b.append("geo-auto-update: false\n")
-        b.append("profile:\n  store-selected: true\n  store-fake-ip: true\n")
+        val useRedirHost = s.perAppEnabled
+        b.append("profile:\n  store-selected: true\n  store-fake-ip: ").append(!useRedirHost).append("\n")
         b.append("sniffer:\n")
         b.append("  enable: true\n")
         b.append("  force-dns-mapping: true\n")
@@ -200,20 +201,29 @@ object ConfigComposer {
         b.append("  enable: true\n")
         b.append("  listen: 127.0.0.1:1053\n")
         b.append("  ipv6: ").append(s.ipv6).append("\n")
-        // fake-ip lets blocked/foreign domains resolve in 0ms and be resolved remotely
-        // on the proxy node without DNS deadlock or pollution; hotspot clients bypass
-        // TUN via exclude-uid (1051/1073) so they always get real IPs and stay online.
-        b.append("  enhanced-mode: fake-ip\n")
-        b.append("  fake-ip-range: 198.18.0.1/16\n")
-        b.append("  respect-rules: false\n")
-        b.append("  fake-ip-filter:\n")
-        listOf(
-            "geosite:cn", "geosite:private",
-            "*.lan", "*.local", "*.localdomain", "localhost.ptlogin2.qq.com",
-            "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com", "ntp.*.com",
-            "+.srv.nintendo.net", "+.stun.playstation.net", "xbox.*.microsoft.com",
-            "+.battlenet.com.cn", "+.wotgame.cn", "+.stun.*"
-        ).forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+        if (useRedirHost) {
+            // Root TUN shares Android netd's global DNS cache across ALL apps (no per-VPN netId).
+            // In per-app mode (whitelist or blacklist), fake-ip (198.18.0.x) poisons netd so
+            // unselected apps dial 198.18.0.x directly into a cellular blackhole. Use redir-host
+            // plus polluted-answer fallback over the active proxy so every app gets real IPs.
+            b.append("  enhanced-mode: redir-host\n")
+            b.append("  respect-rules: true\n")
+        } else {
+            // fake-ip lets blocked/foreign domains resolve in 0ms and be resolved remotely
+            // on the proxy node without DNS deadlock or pollution; hotspot clients bypass
+            // TUN via exclude-uid (1052/1073) so they always get real IPs and stay online.
+            b.append("  enhanced-mode: fake-ip\n")
+            b.append("  fake-ip-range: 198.18.0.1/16\n")
+            b.append("  respect-rules: false\n")
+            b.append("  fake-ip-filter:\n")
+            listOf(
+                "geosite:cn", "geosite:private",
+                "*.lan", "*.local", "*.localdomain", "localhost.ptlogin2.qq.com",
+                "+.msftconnecttest.com", "+.msftncsi.com", "time.*.com", "ntp.*.com",
+                "+.srv.nintendo.net", "+.stun.playstation.net", "xbox.*.microsoft.com",
+                "+.battlenet.com.cn", "+.wotgame.cn", "+.stun.*"
+            ).forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+        }
         val pureIpDns = tagDomesticDns(PURE_IP_DOMESTIC_DNS, s.ipv6, pinDirect = false)
         val pureIpDirectDns = tagDomesticDns(PURE_IP_DIRECT_DNS, s.ipv6, pinDirect = false)
         b.append("  default-nameserver:\n")
@@ -227,6 +237,23 @@ object ConfigComposer {
         b.append("  direct-nameserver-follow-policy: false\n")
         b.append("  nameserver:\n")
         dns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+        if (useRedirHost) {
+            val fallbackDns = tagDomesticDns(
+                listOf("https://1.1.1.1/dns-query", "https://8.8.8.8/dns-query"),
+                s.ipv6,
+                pinDirect = false
+            )
+            b.append("  fallback:\n")
+            fallbackDns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+            b.append("  fallback-filter:\n")
+            b.append("    geoip: true\n")
+            b.append("    geoip-code: CN\n")
+            b.append("    geosite:\n")
+            b.append("      - gfw\n")
+            b.append("    ipcidr:\n")
+            b.append("      - 240.0.0.0/4\n")
+            b.append("      - 0.0.0.0/32\n")
+        }
         val cnPolicyDns = tagDomesticDns(DOMESTIC_POLICY_DNS, s.ipv6, pinDirect = true)
             .joinToString(", ") { Yaml.quote(it) }
         b.append("  nameserver-policy:\n")

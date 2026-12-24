@@ -144,6 +144,7 @@ cleanup_rules_family() {
   while ip "$fam" rule del pref 8920 2>/dev/null; do :; done
   while ip "$fam" rule del pref 8930 2>/dev/null; do :; done
   while ip "$fam" rule del pref 8990 2>/dev/null; do :; done
+  while ip "$fam" rule del pref 8995 2>/dev/null; do :; done
   guard=0
   while [ $guard -lt 80 ]; do
     guard=$((guard+1))
@@ -181,12 +182,18 @@ sync_self_bypass() {
   is_running || {
     while ip -4 rule del pref 8920 2>/dev/null; do :; done
     while ip -6 rule del pref 8920 2>/dev/null; do :; done
+    while ip -4 rule del pref 8995 2>/dev/null; do :; done
     return 0
   }
   [ -n "$sb_r4" ] || sb_r4="$(ip -4 rule show 2>/dev/null)"
   if printf '%s\n' "$sb_r4" | grep -q '^9010:'; then
     if ! printf '%s\n' "$sb_r4" | grep -q '^8920:'; then
       ip -4 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
+    fi
+    # Route any lingering fake-ip (198.18.0.0/16) packets from shared netd cache back into
+    # mihomo0 even for excluded/unselected UIDs during mode transitions.
+    if ! printf '%s\n' "$sb_r4" | grep -q '^8995:'; then
+      ip -4 rule add pref 8995 to 198.18.0.0/16 lookup 2022 2>/dev/null
     fi
   fi
   [ -n "$sb_r6" ] || sb_r6="$(ip -6 rule show 2>/dev/null)"
@@ -729,6 +736,18 @@ active_leaf_is_stateful() {
   return 2
 }
 
+# Flush Android netd's shared DNS cache so stale fake-ip (198.18.0.x) or old-network
+# answers never poison unselected apps across per-app / global mode transitions.
+flush_android_dns() {
+  command -v ndc >/dev/null 2>&1 || return 0
+  ndc resolver flushdefaultif >/dev/null 2>&1
+  for nid in $(ip -4 rule show 2>/dev/null | sed -n 's/^16000:.*fwmark 0x100\([0-9a-fA-F][0-9a-fA-F]\)\/0x1ffff.*/\1/p' | sort -u); do
+    dec=$(printf '%d' "0x$nid" 2>/dev/null)
+    [ -n "$dec" ] && [ "$dec" -gt 0 ] && ndc resolver flushnet "$dec" >/dev/null 2>&1
+  done
+  return 0
+}
+
 rebind_uplink() {
   target_if="$1"
   target_ip="$2"
@@ -773,6 +792,7 @@ rebind_uplink() {
   fi
   raw_http DELETE /connections "" >/dev/null
   raw_http POST /cache/dns/flush "" >/dev/null
+  flush_android_dns
   printf '%s' "${target_if}|${target_ip}" > "$LAST_UPLINK_FILE" 2>/dev/null
   return 0
 }
@@ -1404,6 +1424,7 @@ start() {
   sync_tether_bypass "$r4" "$r6"
   pin_uplink
   sync_netprobe "$(default_uplink_from_rules "$r4" "$r6")" "$r4" "$r6"
+  flush_android_dns
   start_netwatch
   release_start_lock
   trap - EXIT INT TERM
@@ -1427,6 +1448,7 @@ stop() {
   pkill -9 -f "$BIN" 2>/dev/null
   cleanup_ipv6
   cleanup_rules
+  flush_android_dns
   release_start_lock
   echo stopped
 }
@@ -1442,6 +1464,7 @@ case "$1" in
   cleanup) stop_probe; stop_netwatch; cleanup_ipv6; cleanup_rules; release_start_lock; echo cleaned ;;
   sync-ipv6|sync_ipv6) cleanup_ipv6; block_tun_ipv6; echo synced ;;
   sync-self-bypass|sync_self_bypass) sync_self_bypass; echo synced ;;
+  flush-dns|flush_dns) flush_android_dns; echo flushed ;;
   sync-tether|sync_tether)
     r4="$(ip -4 rule show 2>/dev/null)"
     r6="$(ip -6 rule show 2>/dev/null)"

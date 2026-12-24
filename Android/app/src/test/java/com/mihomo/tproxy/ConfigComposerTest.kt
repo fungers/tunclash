@@ -110,6 +110,14 @@ rules:
         assertTrue(out.contains("    - 10087"))
         assertFalse(out.contains("PROCESS-NAME"))
         assertTrue(out.contains("MATCH,PROXY"))
+        assertTrue(out.contains("enhanced-mode: redir-host"))
+        assertTrue(out.contains("respect-rules: true"))
+        assertTrue(out.contains("store-fake-ip: false"))
+        assertTrue(out.contains("fallback:"))
+        assertTrue(out.contains("https://1.1.1.1/dns-query"))
+        assertTrue(out.contains("https://8.8.8.8/dns-query"))
+        assertTrue(out.contains("fallback-filter:"))
+        assertFalse(out.contains("enhanced-mode: fake-ip"))
         dump("04-perapp.yaml", out)
     }
 
@@ -128,6 +136,10 @@ rules:
         assertFalse(out.contains("MATCH,DIRECT"))
         assertTrue(out.contains("GEOIP,CN,DIRECT"))
         assertTrue(out.contains("MATCH,PROXY"))
+        assertTrue(out.contains("enhanced-mode: redir-host"))
+        assertTrue(out.contains("respect-rules: true"))
+        assertTrue(out.contains("store-fake-ip: false"))
+        assertFalse(out.contains("enhanced-mode: fake-ip"))
         dump("05-whitelist.yaml", out)
     }
 
@@ -371,7 +383,10 @@ rules:
         assertTrue(out.contains("interface-name: \"rmnet_data3\""))
         assertTrue(out.contains("stack: gvisor"))
         assertTrue(out.contains("ipv6: true"))
+        assertTrue(out.contains("store-fake-ip: true"))
         val dnsSection = out.substringAfter("dns:").substringBefore("proxies:")
+        assertTrue(dnsSection.contains("enhanced-mode: fake-ip"))
+        assertTrue(dnsSection.contains("respect-rules: false"))
         assertTrue(dnsSection.contains("ipv6: false"))
         assertTrue(dnsSection.contains("https://223.5.5.5/dns-query#DIRECT&disable-ipv6=true"))
         assertTrue(dnsSection.contains("https://1.12.12.12/dns-query#DIRECT&disable-ipv6=true"))

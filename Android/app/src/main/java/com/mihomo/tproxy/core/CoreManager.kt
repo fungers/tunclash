@@ -355,6 +355,9 @@ class CoreManager(private val ctx: Context) {
     /** Ensures the kernel-level pref 8920 self-bypass rule (routing-mark 0x1000000) is installed. */
     fun syncSelfBypass(): Boolean = RootShell.exec("sh $CTL sync-self-bypass", 10).ok
 
+    /** Flushes Android netd's shared DNS cache to eliminate stale fake-ip entries across mode switches. */
+    fun flushAndroidDns(): Boolean = RootShell.exec("sh $CTL flush-dns", 8).ok
+
     /**
      * Returns true when Mihomo's routing-mark (16777216) plus kernel pref 8920 bypass and
      * standard Android Netd default-network routing (pref 31000 on Android 12+, pref 22000 on
