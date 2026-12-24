@@ -68,7 +68,8 @@ object BackgroundKeepAlive {
         if (!pkg.matches(Regex("[A-Za-z0-9._]{3,128}"))) return false
         val idleCmd = if (includeDeviceIdle) "dumpsys deviceidle whitelist +$pkg 2>/dev/null; " else ""
         val cmd = "${idleCmd}cmd appops set $pkg RUN_IN_BACKGROUND allow 2>/dev/null; " +
-            "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null; echo ok"
+            "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
+            "cmd appops set $pkg WAKE_LOCK allow 2>/dev/null; echo ok"
         return RootShell.exec(cmd, 8).out.contains("ok")
     }
 
@@ -83,11 +84,14 @@ object BackgroundKeepAlive {
         val cmd = if (enabled) {
             "dumpsys deviceidle whitelist +$pkg 2>/dev/null; " +
                 "cmd appops set $pkg RUN_IN_BACKGROUND allow 2>/dev/null; " +
-                "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null"
+                "cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow 2>/dev/null; " +
+                "cmd appops set $pkg WAKE_LOCK allow 2>/dev/null; " +
+                "am set-standby-bucket $pkg active 2>/dev/null"
         } else {
             "dumpsys deviceidle whitelist -$pkg 2>/dev/null; " +
                 "cmd appops set $pkg RUN_IN_BACKGROUND default 2>/dev/null; " +
-                "cmd appops set $pkg RUN_ANY_IN_BACKGROUND default 2>/dev/null"
+                "cmd appops set $pkg RUN_ANY_IN_BACKGROUND default 2>/dev/null; " +
+                "cmd appops set $pkg WAKE_LOCK default 2>/dev/null"
         }
         RootShell.exec(cmd, 8)
         return isIgnoringBatteryOptimizations(ctx)

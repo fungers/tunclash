@@ -188,16 +188,12 @@ sync_self_bypass() {
     if ! printf '%s\n' "$sb_r4" | grep -q '^8920:'; then
       ip -4 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
     fi
-  else
-    while ip -4 rule del pref 8920 2>/dev/null; do :; done
   fi
   [ -n "$sb_r6" ] || sb_r6="$(ip -6 rule show 2>/dev/null)"
   if printf '%s\n' "$sb_r6" | grep -q '^9010:'; then
     if ! printf '%s\n' "$sb_r6" | grep -q '^8920:'; then
       ip -6 rule add pref 8920 fwmark "$SELF_MARK/$SELF_MARK" goto 9010 2>/dev/null
     fi
-  else
-    while ip -6 rule del pref 8920 2>/dev/null; do :; done
   fi
   return 0
 }
@@ -844,26 +840,106 @@ update_subs_standalone() {
   return 1
 }
 
+url_encode() {
+  printf '%s' "$1" | od -An -tx1 -v | tr -s ' \n' '\n' | sed '/^$/d; s/^/%/' | tr -d '\n'
+}
+
+# Prints "group<TAB>now<TAB>leaf" for the main Selector group.
+active_selector_and_leaf() {
+  pj="$(raw_http GET /proxies "")"
+  [ -n "$pj" ] || return 1
+  lines="$(printf '%s' "$pj" | tr '}' '\n')"
+  grp=""
+  if printf '%s\n' "$lines" | grep -Fq '"name":"🚀 节点选择"'; then
+    grp="🚀 节点选择"
+  else
+    grp="$(printf '%s\n' "$lines" | grep -F '"type":"Selector"' | grep -Fv '"name":"GLOBAL"' | head -n 1 | sed -n 's/.*"name":"\([^"]*\)".*/\1/p')"
+  fi
+  [ -n "$grp" ] || return 1
+  gline="$(printf '%s\n' "$lines" | grep -F "\"name\":\"$grp\"" | head -n 1)"
+  now="$(printf '%s' "$gline" | sed -n 's/.*"now":"\([^"]*\)".*/\1/p')"
+  [ -n "$now" ] || return 1
+  cur="$now"
+  hop=0
+  while [ $hop -lt 5 ]; do
+    hop=$((hop+1))
+    line="$(printf '%s\n' "$lines" | grep -F "\"name\":\"$cur\"" | head -n 1)"
+    [ -n "$line" ] || break
+    nxt="$(printf '%s' "$line" | sed -n 's/.*"now":"\([^"]*\)".*/\1/p')"
+    if [ -z "$nxt" ] || [ "$nxt" = "$cur" ]; then
+      break
+    fi
+    cur="$nxt"
+  done
+  printf '%s\t%s\t%s\n' "$grp" "$now" "$cur"
+  return 0
+}
+
+close_connections_for_nodes() {
+  cn_bad1="$1"
+  cn_bad2="$2"
+  cj="$(raw_http GET /connections "")"
+  [ -n "$cj" ] || return 0
+  printf '%s' "$cj" | tr '}' '\n' | while read -r rec; do
+    case "$rec" in
+      *'"id":"'*) ;;
+      *) continue ;;
+    esac
+    cid="$(printf '%s' "$rec" | sed -n 's/.*"id":"\([^"]*\)".*/\1/p')"
+    [ -n "$cid" ] || continue
+    case "$rec" in
+      *'"chains":["DIRECT"]'*) continue ;;
+    esac
+    matched=0
+    if [ -n "$cn_bad1" ]; then
+      case "$rec" in
+        *"\"$cn_bad1\""*) matched=1 ;;
+      esac
+    fi
+    if [ "$matched" -eq 0 ] && [ -n "$cn_bad2" ]; then
+      case "$rec" in
+        *"\"$cn_bad2\""*) matched=1 ;;
+      esac
+    fi
+    if [ "$matched" -eq 1 ]; then
+      raw_http DELETE "/connections/$cid" "" >/dev/null
+    fi
+  done
+  return 0
+}
+
 standalone_failover() {
   is_running || return 0
   live_cfg="$(raw_http GET /configs "")"
   case "$live_cfg" in *'"mode":"direct"'*) return 0 ;; esac
-  grp_enc="%F0%9F%9A%80%20%E8%8A%82%E7%82%B9%E9%80%89%E6%8B%A9"
-  auto_enc="%E2%99%BB%EF%B8%8F%20%E8%87%AA%E5%8A%A8%E9%80%89%E6%8B%A9"
-  raw_http GET "/group/$auto_enc/delay?timeout=3000&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" "" >/dev/null
+  info="$(active_selector_and_leaf)" || return 0
+  grp="$(printf '%s' "$info" | cut -f1)"
+  cur_now="$(printf '%s' "$info" | cut -f2)"
+  cur_leaf="$(printf '%s' "$info" | cut -f3)"
+  [ -n "$grp" ] || return 0
+  case "$cur_now" in ""|DIRECT|REJECT|COMPATIBLE|PASS) return 0 ;; esac
+  case "$cur_leaf" in ""|DIRECT|REJECT|COMPATIBLE|PASS) return 0 ;; esac
+  grp_enc="$(url_encode "$grp")"
   delays="$(raw_http GET "/group/$grp_enc/delay?timeout=3500&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" "")"
   best_line="$(printf '%s' "$delays" |
     tr '{},' '\n' |
     sed -n 's/^"\(.*\)":[[:space:]]*\([1-9][0-9]*\)$/\2\t\1/p' |
-    grep -Ev '(DIRECT|REJECT|自动选择|故障转移|剩余流量|距离下次|套餐|到期|过期|重置|官网|建议每日|更新订阅|有超时|客服|失联|公告)' |
+    grep -Ev '(DIRECT|REJECT|COMPATIBLE|PASS|自动选择|故障转移|负载均衡|剩余流量|距离下次|套餐|到期|过期|重置|官网|网址|建议每日|更新订阅|有超时|客服|失联|公告|教程)' |
+    while IFS='	' read -r ms node; do
+      [ "$node" = "$cur_now" ] && continue
+      [ "$node" = "$cur_leaf" ] && continue
+      printf '%s\t%s\n' "$ms" "$node"
+    done |
     sort -n | head -n 1)"
   if [ -n "$best_line" ]; then
     best_ms="${best_line%%	*}"
     best_node="${best_line#*	}"
     esc_node="$(printf '%s' "$best_node" | sed 's/\\/\\\\/g; s/"/\\"/g')"
-    raw_http PUT "/proxies/$grp_enc" "{\"name\":\"$esc_node\"}" >/dev/null
-    echo "level=info msg=\"[netwatch] standalone failover switched to $best_node (${best_ms}ms)\"" >> "$LOGF"
-    return 0
+    if raw_http_ok PUT "/proxies/$grp_enc" "{\"name\":\"$esc_node\"}"; then
+      close_connections_for_nodes "$cur_now" "$cur_leaf"
+      echo "level=info msg=\"[netwatch] standalone failover switched $grp: $cur_now -> $best_node (${best_ms}ms)\"" >> "$LOGF"
+      return 0
+    fi
   fi
   if [ -s "$DIR/subs.list" ] && command -v curl >/dev/null 2>&1; then
     now_ts=$(date +%s 2>/dev/null)
@@ -1095,8 +1171,29 @@ netwatch_loop() {
           last_failover_ts="$now_ts"
           fail_err_prev=0
           if pm path com.mihomo.tproxy >/dev/null 2>&1; then
+            pre_info="$(active_selector_and_leaf 2>/dev/null)"
+            pre_grp="$(printf '%s' "$pre_info" | cut -f1)"
+            pre_now="$(printf '%s' "$pre_info" | cut -f2)"
+            pre_leaf="$(printf '%s' "$pre_info" | cut -f3)"
             echo "level=info msg=\"[netwatch] detected proxy dial failures (count=$win_errs); invoking smart node failover\"" >> "$LOGF"
             am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 --es action failover >/dev/null 2>&1 &
+            (
+              sleep 6
+              is_running || exit 0
+              [ -f "$DIR/no_auto_failover" ] && exit 0
+              [ -f "$DIR/run/paused" ] && exit 0
+              post_info="$(active_selector_and_leaf 2>/dev/null)" || exit 0
+              post_grp="$(printf '%s' "$post_info" | cut -f1)"
+              post_now="$(printf '%s' "$post_info" | cut -f2)"
+              post_leaf="$(printf '%s' "$post_info" | cut -f3)"
+              if [ -n "$pre_grp" ] && [ "$post_grp" = "$pre_grp" ] && [ "$post_now" = "$pre_now" ] && [ -n "$post_leaf" ]; then
+                leaf_enc="$(url_encode "$post_leaf")"
+                if ! raw_http_ok GET "/proxies/$leaf_enc/delay?timeout=2500&url=https%3A%2F%2Fwww.gstatic.com%2Fgenerate_204" ""; then
+                  echo "level=info msg=\"[netwatch] app failover did not recover $post_leaf in 6s; running root failover fallback\"" >> "$LOGF"
+                  standalone_failover
+                fi
+              fi
+            ) >/dev/null 2>&1 &
           else
             echo "level=info msg=\"[netwatch] detected proxy dial failures (count=$win_errs); running standalone failover\"" >> "$LOGF"
             standalone_failover &

@@ -31,6 +31,19 @@ object NodeFailover {
 
     private val AUTO_GROUP_TYPES = setOf("URLTest", "Fallback", "LoadBalance")
     private val NON_PROXY_NAMES = setOf("DIRECT", "REJECT", "COMPATIBLE", "PASS")
+    private const val FAILED_COOLDOWN_MS = 10 * 60_000L
+    private val failedCooldowns = java.util.concurrent.ConcurrentHashMap<String, Long>()
+
+    internal fun clearCooldowns() {
+        failedCooldowns.clear()
+    }
+
+    internal fun markNodeFailed(name: String, nowMs: Long = System.currentTimeMillis()) {
+        val trimmed = name.trim()
+        if (trimmed.isNotBlank() && trimmed.uppercase() !in NON_PROXY_NAMES) {
+            failedCooldowns[trimmed] = nowMs
+        }
+    }
 
     private val INFO_NODE_RE = Regex(
         "(剩余流量|距离下次|套餐|到期|官网|网址|建议每日|更新订阅|有超时|重置|过期|客服|失联|公告|教程|倍率说明|电报群|traffic|expire|reset|website|subscribe)",
@@ -74,7 +87,8 @@ object NodeFailover {
     internal fun selectBestCandidate(
         currentName: String,
         delays: Map<String, Int>,
-        groupNames: Set<String>
+        groupNames: Set<String>,
+        nowMs: Long = System.currentTimeMillis()
     ): Pair<String, Int>? {
         val valid = delays.entries.filter { (name, delay) ->
             name != currentName &&
@@ -83,10 +97,15 @@ object NodeFailover {
                 delay in 1..5000
         }
         if (valid.isEmpty()) return null
-        val bestOverall = valid.minByOrNull { it.value } ?: return null
+        val fresh = valid.filter { (name, _) ->
+            val failedAt = failedCooldowns[name] ?: 0L
+            failedAt <= 0L || nowMs - failedAt >= FAILED_COOLDOWN_MS
+        }
+        val pool = fresh.ifEmpty { valid }
+        val bestOverall = pool.minByOrNull { it.value } ?: return null
         val currentRegion = extractRegionKey(currentName)
         if (currentRegion != null) {
-            val sameRegionBest = valid
+            val sameRegionBest = pool
                 .filter { extractRegionKey(it.key) == currentRegion }
                 .minByOrNull { it.value }
             val threshold = minOf(800, bestOverall.value * 2 + 150)
@@ -206,7 +225,8 @@ object NodeFailover {
     fun evaluateAndRecover(
         api: MihomoApi,
         allowSubRefreshCheck: Boolean = true,
-        directProbe: () -> Boolean = ::defaultDirectProbe
+        directProbe: () -> Boolean = ::defaultDirectProbe,
+        nowMs: Long = System.currentTimeMillis()
     ): FailoverOutcome {
         val cfg = api.configs() ?: return FailoverOutcome.NoOp("api_unavailable")
         if (cfg.optString("mode") == "direct") return FailoverOutcome.NoOp("direct_mode")
@@ -231,13 +251,16 @@ object NodeFailover {
             }
         }
 
+        markNodeFailed(currentSelection, nowMs)
+        markNodeFailed(currentLeaf, nowMs)
+
         val groupNames = groupNamesOf(proxies)
         val selObj = proxies.optJSONObject(currentSelection)
         val selType = selObj?.optString("type").orEmpty()
         if (selType in AUTO_GROUP_TYPES) {
             val res = api.groupDelayResult(currentSelection, timeoutMs = 2800)
             val delays = parseDelayMap(res?.takeIf { it.ok }?.body)
-            val bestInAuto = selectBestCandidate("", delays, groupNames)
+            val bestInAuto = selectBestCandidate("", delays, groupNames, nowMs)
             if (bestInAuto != null) {
                 val updated = api.proxies()?.optJSONObject("proxies")
                 val newLeaf = updated?.let { resolveLeaf(it, mainGroup).second }.orEmpty()
@@ -254,7 +277,7 @@ object NodeFailover {
         // Manual node selection: probe all candidates in mainGroup concurrently via Mihomo.
         val res = api.groupDelayResult(mainGroup, timeoutMs = 2800)
         val delays = parseDelayMap(res?.takeIf { it.ok }?.body)
-        val best = selectBestCandidate(currentSelection, delays, groupNames)
+        val best = selectBestCandidate(currentSelection, delays, groupNames, nowMs)
         if (best != null) {
             val (toNode, delayMs) = best
             if (api.select(mainGroup, toNode)) {

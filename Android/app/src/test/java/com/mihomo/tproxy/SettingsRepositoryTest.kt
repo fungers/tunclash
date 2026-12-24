@@ -110,4 +110,27 @@ class SettingsRepositoryTest {
         reloaded.flushWrites()
         assertTrue(reloaded.savedSelections("sub1").isEmpty())
     }
+
+    @Test
+    fun migratesLegacyMixedStackOnceToGvisorThenRespectsManualChoice() = runBlocking {
+        val dsFile = File(tmp.newFolder(), "migrate_stack.preferences_pb")
+        val ds = PreferenceDataStoreFactory.create(produceFile = { dsFile })
+        val keySettings = androidx.datastore.preferences.core.stringPreferencesKey("settings")
+        ds.updateData { prefs ->
+            prefs.toMutablePreferences().apply {
+                this[keySettings] = """{"tunStack":"mixed","mode":"rule"}"""
+            }
+        }
+
+        val migratedRepo = SettingsRepository(ds, CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        assertEquals("gvisor", migratedRepo.settings.value.tunStack)
+        migratedRepo.flushWrites()
+
+        // After one-time migration, manually choosing mixed must persist across reloads.
+        migratedRepo.updateSettings(migratedRepo.settings.value.copy(tunStack = "mixed"))
+        migratedRepo.flushWrites()
+
+        val reloadedRepo = SettingsRepository(ds, CoroutineScope(SupervisorJob() + Dispatchers.IO))
+        assertEquals("mixed", reloadedRepo.settings.value.tunStack)
+    }
 }

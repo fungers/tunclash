@@ -22,44 +22,80 @@ class NodeFailoverTest {
 
     @Test
     fun filtersInfoBannersAndPrefersFastestSameRegionNode() {
-        assertTrue(NodeFailover.isInfoNode("剩余流量：165.52 GB"))
-        assertTrue(NodeFailover.isInfoNode("距离下次重置剩余：8 天"))
-        assertTrue(NodeFailover.isInfoNode("套餐到期：2027-08-25"))
-        assertTrue(NodeFailover.isInfoNode("🔄建议每日更新订阅"))
-        assertTrue(NodeFailover.isInfoNode("🛠️有超时请重启网络"))
-        assertTrue(NodeFailover.isInfoNode("DIRECT"))
-        assertFalse(NodeFailover.isInfoNode("🇭🇰香港HKT|专线住宅2"))
-        assertFalse(NodeFailover.isInfoNode("🇯🇵日本·三网|SAK-1"))
+        NodeFailover.clearCooldowns()
+        try {
+            assertTrue(NodeFailover.isInfoNode("剩余流量：165.52 GB"))
+            assertTrue(NodeFailover.isInfoNode("距离下次重置剩余：8 天"))
+            assertTrue(NodeFailover.isInfoNode("套餐到期：2027-08-25"))
+            assertTrue(NodeFailover.isInfoNode("🔄建议每日更新订阅"))
+            assertTrue(NodeFailover.isInfoNode("🛠️有超时请重启网络"))
+            assertTrue(NodeFailover.isInfoNode("DIRECT"))
+            assertFalse(NodeFailover.isInfoNode("🇭🇰香港HKT|专线住宅2"))
+            assertFalse(NodeFailover.isInfoNode("🇯🇵日本·三网|SAK-1"))
 
-        val delays = mapOf(
-            "剩余流量：165.52 GB" to 12,
-            "自动选择" to 50,
-            "🇭🇰香港HKT|专线住宅1" to 40,
-            "🇭🇰香港HKT|专线住宅2" to 92,
-            "🇯🇵日本·三网|SAK-1" to 78,
-            "🇺🇸美·洛杉矶|专线-DS1" to 180
-        )
-        val groups = setOf("雪山·Link", "自动选择", "故障转移")
+            val delays = mapOf(
+                "剩余流量：165.52 GB" to 12,
+                "自动选择" to 50,
+                "🇭🇰香港HKT|专线住宅1" to 40,
+                "🇭🇰香港HKT|专线住宅2" to 92,
+                "🇯🇵日本·三网|SAK-1" to 78,
+                "🇺🇸美·洛杉矶|专线-DS1" to 180
+            )
+            val groups = setOf("雪山·Link", "自动选择", "故障转移")
 
-        // Failing over from HK node prefers healthy HK node (92ms) over slightly faster JP (78ms).
-        val sameRegion = NodeFailover.selectBestCandidate("🇭🇰香港HKT|专线住宅1", delays, groups)
-        assertEquals("🇭🇰香港HKT|专线住宅2" to 92, sameRegion)
+            // Failing over from HK node prefers healthy HK node (92ms) over slightly faster JP (78ms).
+            val sameRegion = NodeFailover.selectBestCandidate("🇭🇰香港HKT|专线住宅1", delays, groups)
+            assertEquals("🇭🇰香港HKT|专线住宅2" to 92, sameRegion)
 
-        // When same-region nodes are way too slow, falls back to fastest overall healthy node.
-        val slowSameRegion = mapOf(
-            "🇭🇰香港HKT|专线住宅2" to 950,
-            "🇯🇵日本·三网|SAK-1" to 85
-        )
-        val fallback = NodeFailover.selectBestCandidate("🇭🇰香港HKT|专线住宅1", slowSameRegion, groups)
-        assertEquals("🇯🇵日本·三网|SAK-1" to 85, fallback)
+            // When same-region nodes are way too slow, falls back to fastest overall healthy node.
+            val slowSameRegion = mapOf(
+                "🇭🇰香港HKT|专线住宅2" to 950,
+                "🇯🇵日本·三网|SAK-1" to 85
+            )
+            val fallback = NodeFailover.selectBestCandidate("🇭🇰香港HKT|专线住宅1", slowSameRegion, groups)
+            assertEquals("🇯🇵日本·三网|SAK-1" to 85, fallback)
 
-        // When only info nodes remain, returns null.
-        val onlyInfo = mapOf("剩余流量：165.52 GB" to 15, "DIRECT" to 5)
-        assertNull(NodeFailover.selectBestCandidate("🇭🇰香港HKT|专线住宅1", onlyInfo, groups))
+            // When only info nodes remain, returns null.
+            val onlyInfo = mapOf("剩余流量：165.52 GB" to 15, "DIRECT" to 5)
+            assertNull(NodeFailover.selectBestCandidate("🇭🇰香港HKT|专线住宅1", onlyInfo, groups))
+        } finally {
+            NodeFailover.clearCooldowns()
+        }
+    }
+
+    @Test
+    fun failedNodesEnterCooldownToPreventFlapping() {
+        NodeFailover.clearCooldowns()
+        try {
+            val baseNow = 1_700_000_000_000L
+            val groups = setOf("主组")
+            val delays = mapOf(
+                "🇭🇰香港01" to 50,
+                "🇭🇰香港02" to 60,
+                "🇯🇵日本01" to 90
+            )
+            NodeFailover.markNodeFailed("🇭🇰香港02", baseNow)
+            // HK02 failed recently so pick JP01 instead of flapping back to HK02.
+            val first = NodeFailover.selectBestCandidate("🇭🇰香港01", delays, groups, nowMs = baseNow + 60_000L)
+            assertEquals("🇯🇵日本01" to 90, first)
+
+            // After 10m cooldown expires, HK02 is eligible again.
+            val afterCooldown = NodeFailover.selectBestCandidate("🇭🇰香港01", delays, groups, nowMs = baseNow + 11 * 60_000L)
+            assertEquals("🇭🇰香港02" to 60, afterCooldown)
+
+            // If every healthy candidate is in cooldown, fall back to the fastest cooled node.
+            NodeFailover.markNodeFailed("🇯🇵日本01", baseNow + 12 * 60_000L)
+            NodeFailover.markNodeFailed("🇭🇰香港02", baseNow + 12 * 60_000L)
+            val allCooled = NodeFailover.selectBestCandidate("🇭🇰香港01", delays, groups, nowMs = baseNow + 13 * 60_000L)
+            assertEquals("🇭🇰香港02" to 60, allCooled)
+        } finally {
+            NodeFailover.clearCooldowns()
+        }
     }
 
     @Test
     fun evaluateAndRecoverSwitchesDeadNodeClosesOnlyBrokenConnectionsAndTriggersSubRefresh() {
+        NodeFailover.clearCooldowns()
         val requests = CopyOnWriteArrayList<String>()
         val selected = AtomicReference("🇭🇰香港HKT|专线住宅1")
         val mode = AtomicReference("rule")
@@ -199,6 +235,7 @@ class NodeFailoverTest {
             val rOffline = NodeFailover.evaluateAndRecover(api, directProbe = { false })
             assertEquals(FailoverOutcome.NoOp("no_healthy_candidate"), rOffline)
         } finally {
+            NodeFailover.clearCooldowns()
             runCatching { server.close() }
             worker.join(1000)
         }

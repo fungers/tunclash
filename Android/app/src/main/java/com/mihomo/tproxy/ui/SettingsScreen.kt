@@ -930,8 +930,8 @@ fun SettingsScreen(
         "stack" -> ChoiceDialog(
             "TUN 协议栈",
             listOf(
-                "mixed" to "Mixed（推荐 · 兼顾 TCP 速度与 UDP 稳定性）",
-                "gvisor" to "gVisor（兼容性最强 · 适合白名单分应用）",
+                "gvisor" to "gVisor（推荐 · 兼容性与稳定性最强，防 Android 14-16 断网）",
+                "mixed" to "Mixed（内核 TCP 栈 · 部分机型全局或高并发易卡顿）",
                 "system" to "System（纯内核态 · 部分机型 UDP 易受限）"
             ),
             s.tunStack,

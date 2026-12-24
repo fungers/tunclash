@@ -75,7 +75,13 @@ object ConfigComposer {
     private val TETHER_EXCLUDE_UIDS = setOf(1052, 1073)
 
     private val PURE_IP_DOMESTIC_DNS = listOf("223.5.5.5", "119.29.29.29")
-    private val DOMESTIC_POLICY_DNS = listOf("https://dns.alidns.com/dns-query", "223.5.5.5", "119.29.29.29")
+    private val PURE_IP_DIRECT_DNS = listOf(
+        "https://223.5.5.5/dns-query",
+        "https://1.12.12.12/dns-query",
+        "223.5.5.5",
+        "119.29.29.29"
+    )
+    private val DOMESTIC_POLICY_DNS = listOf("https://223.5.5.5/dns-query", "223.5.5.5", "119.29.29.29")
 
     /**
      * Pins built-in domestic resolvers to DIRECT so domestic DNS never loops through
@@ -97,9 +103,9 @@ object ConfigComposer {
             "google" -> listOf("https://8.8.8.8/dns-query", "8.8.8.8")
             "cf" -> listOf("https://1.1.1.1/dns-query", "1.1.1.1")
             "custom" -> s.customDns.split(",", "\n").map { it.trim() }.filter { it.isNotBlank() }
-                .ifEmpty { tagDomesticDns(listOf("https://dns.alidns.com/dns-query"), s.ipv6, pinDirect = true) }
+                .ifEmpty { tagDomesticDns(listOf("https://223.5.5.5/dns-query"), s.ipv6, pinDirect = true) }
             else -> tagDomesticDns(
-                listOf("https://dns.alidns.com/dns-query", "https://doh.pub/dns-query"),
+                listOf("https://223.5.5.5/dns-query", "https://1.12.12.12/dns-query"),
                 s.ipv6,
                 pinDirect = true
             )
@@ -209,14 +215,15 @@ object ConfigComposer {
             "+.battlenet.com.cn", "+.wotgame.cn", "+.stun.*"
         ).forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
         val pureIpDns = tagDomesticDns(PURE_IP_DOMESTIC_DNS, s.ipv6, pinDirect = false)
+        val pureIpDirectDns = tagDomesticDns(PURE_IP_DIRECT_DNS, s.ipv6, pinDirect = false)
         b.append("  default-nameserver:\n")
         pureIpDns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
-        // Pure-IP resolvers avoid DoH bootstrap round-trips and cellular UDP/TLS bursts
-        // when switching subscriptions on 5G networks.
+        // Pure-IP DoH (TCP/443) + pure-IP UDP avoids DoH bootstrap recursion AND survives
+        // cellular networks that drop plaintext UDP/53 packets to public resolvers.
         b.append("  proxy-server-nameserver:\n")
-        pureIpDns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+        pureIpDirectDns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
         b.append("  direct-nameserver:\n")
-        pureIpDns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
+        pureIpDirectDns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
         b.append("  direct-nameserver-follow-policy: false\n")
         b.append("  nameserver:\n")
         dns.forEach { b.append("    - ").append(Yaml.quote(it)).append("\n") }
@@ -955,8 +962,8 @@ object ConfigComposer {
         b.append("  ipv6: ").append(s.ipv6).append("\n")
         b.append("  enhanced-mode: normal\n")
         b.append("  default-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
-        b.append("  proxy-server-nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
-        b.append("  nameserver:\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  proxy-server-nameserver:\n    - \"https://223.5.5.5/dns-query\"\n    - \"https://1.12.12.12/dns-query\"\n    - 223.5.5.5\n    - 119.29.29.29\n")
+        b.append("  nameserver:\n    - \"https://223.5.5.5/dns-query\"\n    - \"https://1.12.12.12/dns-query\"\n    - 223.5.5.5\n    - 119.29.29.29\n")
         b.append("\n").append(stripped).append("\n")
         return b.toString()
     }

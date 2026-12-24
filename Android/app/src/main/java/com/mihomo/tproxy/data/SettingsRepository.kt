@@ -76,7 +76,22 @@ class SettingsRepository(
             scope.launch { dataStore.edit { it[KEY_SECRET] = sec } }
         }
         _secret.value = sec
-        _settings.value = decodeSettings(prefs[KEY_SETTINGS].orEmpty(), sec)
+        var decoded = decodeSettings(prefs[KEY_SETTINGS].orEmpty(), sec)
+        if (prefs[KEY_MIGRATED_GVISOR_DEFAULT] != true) {
+            if (decoded.tunStack == "mixed") {
+                decoded = decoded.copy(tunStack = "gvisor")
+                val migrated = decoded
+                scope.launch {
+                    dataStore.edit {
+                        it[KEY_SETTINGS] = encodeSettings(migrated)
+                        it[KEY_MIGRATED_GVISOR_DEFAULT] = true
+                    }
+                }
+            } else {
+                scope.launch { dataStore.edit { it[KEY_MIGRATED_GVISOR_DEFAULT] = true } }
+            }
+        }
+        _settings.value = decoded
         _profiles.value = decodeProfiles(prefs[KEY_PROFILES].orEmpty())
         _activeId.value = prefs[KEY_ACTIVE].orEmpty()
         _paused.value = prefs[KEY_PAUSED] ?: false
@@ -202,6 +217,8 @@ class SettingsRepository(
 
     /** Ensures all prior asynchronous DataStore writes have completed before a JobService exits. */
     suspend fun flushWrites() {
+        val pending = scope.coroutineContext[kotlinx.coroutines.Job]?.children?.toList().orEmpty()
+        pending.forEach { runCatching { it.join() } }
         runCatching { dataStore.edit { } }
     }
 
@@ -214,6 +231,7 @@ class SettingsRepository(
         private val KEY_UP_TOTAL = longPreferencesKey("traffic_up_total")
         private val KEY_DOWN_TOTAL = longPreferencesKey("traffic_down_total")
         private val KEY_SELECTIONS = stringPreferencesKey("selected_nodes")
+        private val KEY_MIGRATED_GVISOR_DEFAULT = booleanPreferencesKey("migrated_gvisor_default")
 
         internal fun decodeSettings(raw: String, secret: String): ProxySettings {
             val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrNull() ?: JSONObject()
@@ -225,7 +243,7 @@ class SettingsRepository(
                 dnsPreset = j.optString("dnsPreset", "cn"),
                 customDns = j.optString("customDns", ""),
                 ipv6 = j.optBoolean("ipv6", false),
-                tunStack = j.optString("tunStack", "mixed"),
+                tunStack = j.optString("tunStack", "gvisor"),
                 mtu = j.optInt("mtu", 9000),
                 logLevel = j.optString("logLevel", "info"),
                 perAppEnabled = j.optBoolean("perAppEnabled", false),

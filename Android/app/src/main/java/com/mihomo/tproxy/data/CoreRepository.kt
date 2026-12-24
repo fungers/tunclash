@@ -654,7 +654,32 @@ class CoreRepository(
                 (now - lastEmergencyEnqueueMs >= 2 * 60_000L)
             val outcome = NodeFailover.evaluateAndRecover(
                 api = api,
-                allowSubRefreshCheck = canEmergencySub
+                allowSubRefreshCheck = canEmergencySub,
+                directProbe = {
+                    val appDirectOk = runCatching {
+                        val c = java.net.URL("https://connect.rom.miui.com/generate_204")
+                            .openConnection() as HttpURLConnection
+                        c.requestMethod = "HEAD"
+                        c.connectTimeout = 2500
+                        c.readTimeout = 2500
+                        c.instanceFollowRedirects = false
+                        try {
+                            c.responseCode in 200..399
+                        } finally {
+                            c.disconnect()
+                        }
+                    }.getOrDefault(false)
+                    if (appDirectOk) {
+                        true
+                    } else if (RootShell.hasRoot()) {
+                        RootShell.exec(
+                            "curl -fsSI --max-time 3 https://connect.rom.miui.com/generate_204 >/dev/null 2>&1 && echo ok",
+                            5
+                        ).out.contains("ok")
+                    } else {
+                        false
+                    }
+                }
             )
             when (outcome) {
                 is FailoverOutcome.Switched -> {
@@ -809,6 +834,25 @@ class CoreRepository(
         val uplink = currentValidUplink()
         if (uplink.isBlank()) return false
         return api.setInterfaceName(uplink)
+    }
+
+    /**
+     * Re-asserts pref 8920 immediately and polls until sing-tun finishes rebuilding `mihomo0`
+     * and policy table 2022 after a hot reload, avoiding blind fixed delays or loopback windows.
+     */
+    private suspend fun waitForTunReadyAfterReload(maxWaitMs: Long = 2400L): Boolean {
+        core.syncSelfBypass()
+        val deadline = System.currentTimeMillis() + maxWaitMs
+        while (System.currentTimeMillis() < deadline) {
+            if (core.isTunHealthy()) {
+                core.syncSelfBypass()
+                return true
+            }
+            delay(150L)
+        }
+        val healthy = core.isTunHealthy()
+        if (healthy) core.syncSelfBypass()
+        return healthy
     }
 
     private fun resolveUids(packages: Set<String>): Set<Int> =
@@ -1188,13 +1232,9 @@ class CoreRepository(
         }
         if (reloaded) {
             settingsRepo.updateSettings(s)
-            // Re-assert pref 8920 immediately while sing-tun rebuilds mihomo0 so mihomo's own
-            // outbound sockets never stall during the hot-reload window.
-            core.syncSelfBypass()
-            delay(400)
-            core.syncSelfBypass()
-            delay(800)
-            if (tunChanged && !core.isTunHealthy()) {
+            // Re-assert pref 8920 immediately and wait for sing-tun to finish rebuilding mihomo0.
+            val tunHealthy = waitForTunReadyAfterReload()
+            if (tunChanged && !tunHealthy) {
                 // Rare hot-reload TUN tear-down recovery: perform a clean cold restart so
                 // per-app apps (such as browsers) never stall on broken policy rules.
                 expectingStop = true
@@ -1207,7 +1247,7 @@ class CoreRepository(
                 emitMessage("配置已重启生效")
                 return@withLock true
             }
-            if (prevSettings.ipv6 != s.ipv6) core.syncIpv6Rules()
+            if (prevSettings.ipv6 != s.ipv6 || tunChanged) core.syncIpv6Rules()
             core.syncTetherBypass()
             alignOutboundRouting()
             api.closeAllConnections()
@@ -1447,15 +1487,13 @@ class CoreRepository(
                     } finally {
                         core.cleanupReloadConfig()
                     }
-                    if (reloaded) {
-                        // Re-assert pref 8920 immediately while sing-tun rebuilds mihomo0 so
-                        // outbound dials and DNS never stall during subscription switches.
-                        core.syncSelfBypass()
-                        delay(400L)
-                        core.syncSelfBypass()
-                        delay(600L)
+                    val tunHealthy = if (reloaded) {
+                        // Re-assert pref 8920 immediately and wait for sing-tun to finish rebuilding mihomo0.
+                        waitForTunReadyAfterReload()
+                    } else {
+                        false
                     }
-                    if (!reloaded || !core.isTunHealthy()) {
+                    if (!reloaded || !tunHealthy) {
                         expectingStop = true
                         try { core.stop() } finally { expectingStop = false }
                         delay(300)
@@ -1468,6 +1506,7 @@ class CoreRepository(
                     } else {
                         settingsRepo.setPaused(false)
                         core.clearPauseFlag()
+                        core.syncIpv6Rules()
                         core.syncTetherBypass()
                         alignOutboundRouting()
                         val liveCfg = api.configs()
