@@ -2,6 +2,9 @@ package com.mihomo.tproxy
 
 import com.mihomo.tproxy.core.NetworkSnapshot
 import com.mihomo.tproxy.core.NetworkSwitchDebouncer
+import com.mihomo.tproxy.core.addressFingerprint
+import java.net.InetAddress
+import org.junit.Assert.assertNotEquals
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
@@ -9,6 +12,17 @@ import org.junit.Test
 import java.util.concurrent.CopyOnWriteArrayList
 
 class NetworkMonitorTest {
+
+    @Test
+    fun ipv6RotationKeepsFingerprintButNetworkChangesDoNot() {
+        fun signature(vararg ips: String) = addressFingerprint(ips.map { InetAddress.getByName(it) })
+        val base = signature("2001:db8:1:2::1")
+        assertEquals(base, signature("2001:db8:1:2::3", "2001:db8:1:2::1", "fe80::1"))
+        assertEquals(base, signature("2001:db8:1:2:abcd::3"))
+        assertNotEquals(base, signature("2001:db8:1:3::1"))
+        assertNotEquals(base, signature())
+        assertNotEquals(signature("10.0.0.1"), signature("10.0.0.2"))
+    }
 
     @Test
     fun initialCallbackIgnoredAndRapidFlapsDebouncedIntoSingleSwitch() = runBlocking {

@@ -363,17 +363,23 @@ class CoreRepository(
         _coreState.update { it.copy(lastNetworkEvent = "") }
     }
 
-    /** Bounded rebind retry; an empty binding is still better than a dead interface. */
-    private suspend fun recoverUplink(interfaceName: String): Boolean {
+    /** 切网期间默认出口可能再次变化，每次重试都重新读取。 */
+    private suspend fun recoverUplink(): Boolean {
+        var failedUplink = ""
         for (attempt in 0 until 3) {
             if (attempt > 0) delay(400L * attempt)
-            if (api.setInterfaceName(interfaceName)) {
+            val uplink = currentValidUplink()
+            if (uplink.isBlank()) continue
+            if (api.setInterfaceName(uplink)) {
                 api.closeAllConnections()
                 api.flushDnsCache()
                 return true
             }
+            failedUplink = uplink
         }
-        return api.setInterfaceName("")
+        // 仅在失败的出口仍是当前出口时恢复直连，其他情况等待网络回调或 netwatch。
+        if (failedUplink.isNotBlank() && currentValidUplink() == failedUplink) stopProxyForSafety()
+        return false
     }
 
     /**
@@ -443,20 +449,11 @@ class CoreRepository(
         refreshConnections()
         // If root-side ctl.sh netwatch already rebound & notified while frozen, avoid duplicates.
         if (res.alreadyHandled) return
-        // A failed rebind means every outbound dial still points at the dead interface:
-        // the proxy looks "running" while nothing can connect. Retry, then fall back to
-        // the system route, and only then stop the proxy so the phone keeps working.
-        var rebound = res.reboundInterface
-        if (!rebound && NetworkRecovery.isPhysicalUplink(interfaceName)) {
-            rebound = recoverUplink(interfaceName)
-            if (!rebound) {
-                stopProxyForSafety()
-                return
-            }
+        if (!res.reboundInterface && NetworkRecovery.isPhysicalUplink(interfaceName)) {
+            if (!recoverUplink()) return
         }
         val msg = when {
             res.probedGroups > 0 -> formatNetworkSwitchBanner(transportLabel, res.elapsedMs) + " · 已恢复"
-            !rebound && NetworkRecovery.isPhysicalUplink(interfaceName) -> "已切换至$transportLabel · 出口重绑失败"
             else -> "已切换至$transportLabel · 出口已重绑"
         }
         if (isForeground) {

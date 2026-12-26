@@ -374,7 +374,16 @@ iface_has_ip() {
 
 iface_ip_sig() {
   [ -n "$1" ] || return 0
-  printf '%s|%s' "$(iface_ipv4 "$1")" "$(iface_ipv6 "$1")"
+  # 内核以固定宽度十六进制列出地址，按全局 /64 前缀去重，忽略临时地址轮换。
+  local prefixes="" addr idx plen scope flags dev
+  if [ -r /proc/net/if_inet6 ]; then
+    prefixes=$(while read -r addr idx plen scope flags dev; do
+      [ "$dev" = "$1" ] && [ "$scope" = 00 ] && printf '%.16s\n' "$addr"
+    done < /proc/net/if_inet6 | sort -u)
+  elif [ -n "$(iface_ipv6 "$1")" ]; then
+    prefixes=ipv6
+  fi
+  printf '%s|%s' "$(iface_ipv4 "$1")" "$prefixes"
 }
 
 # True iff $1 is an UP, non-restricted, internet-capable physical uplink.

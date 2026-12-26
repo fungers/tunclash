@@ -77,7 +77,7 @@ tunclash/
 ### 4.2 仅安装 App（推荐）
 
 ```bash
-adb install -r FhClash-v1.7.6.apk
+adb install -r FhClash-v1.8.4.apk
 ```
 
 1. 打开 **FhClash**，在 KernelSU / Magisk 弹窗中授予 Root 权限（建议记住授权）。
@@ -88,8 +88,8 @@ adb install -r FhClash-v1.7.6.apk
 ### 4.3 刷入模块（可选）
 
 ```bash
-adb push FhClash-Module-v1.7.6.zip /data/local/tmp/
-adb shell su -c "ksud module install /data/local/tmp/FhClash-Module-v1.7.6.zip"
+adb push FhClash-Module-v1.8.4.zip /data/local/tmp/
+adb shell su -c "ksud module install /data/local/tmp/FhClash-Module-v1.8.4.zip"
 ```
 
 模块与 App 共用 `/data/adb/mihomo_tproxy` 目录，状态互通；安装模块不会覆盖已手动升级的新版内核。

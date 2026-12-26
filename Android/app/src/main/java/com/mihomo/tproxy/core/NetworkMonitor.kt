@@ -17,6 +17,21 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import org.json.JSONObject
+import java.net.Inet6Address
+import java.net.InetAddress
+
+// 同一 /64 下的 IPv6 临时地址轮换不应触发连接重置。
+internal fun addressFingerprint(addresses: List<InetAddress>): String = addresses
+    .filterNot { it.isLinkLocalAddress || it.isLoopbackAddress }
+    .map { address ->
+        if (address is Inet6Address) {
+            address.address.take(8).joinToString(":") { (it.toInt() and 255).toString(16) }
+        } else {
+            address.hostAddress.orEmpty()
+        }
+    }
+    .toSortedSet()
+    .joinToString(",")
 
 data class NetworkSnapshot(
     val fingerprint: String,
@@ -400,11 +415,7 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
     private fun emit(network: Network, caps: NetworkCapabilities?, lp: LinkProperties?) {
         val label = transportLabel(caps)
         val iface = lp?.interfaceName.orEmpty()
-        val addrs = lp?.linkAddresses
-            ?.mapNotNull { it.address?.hostAddress }
-            ?.sorted()
-            ?.joinToString(",")
-            .orEmpty()
+        val addrs = addressFingerprint(lp?.linkAddresses.orEmpty().mapNotNull { it.address })
         val ssid = currentSsid(caps)
         // Include SSID in the fingerprint so a same-subnet AP switch still emits a new snapshot.
         val fp = "${network.networkHandle}|$label|$iface|$addrs|${ssid.orEmpty()}"
