@@ -4,9 +4,11 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.view.View
 import androidx.activity.ComponentActivity
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -18,9 +20,12 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.MonitorHeart
 import androidx.compose.material.icons.rounded.Public
+import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.WifiProtectedSetup
@@ -32,24 +37,41 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.mihomo.tproxy.model.CoreUiState
 import com.mihomo.tproxy.model.TrafficSample
 import com.mihomo.tproxy.model.TrafficUiState
 import com.mihomo.tproxy.ui.DelayBadge
 import com.mihomo.tproxy.ui.ExpressiveModeBar
+import com.mihomo.tproxy.ui.FlClashBloomStartToggle
+import com.mihomo.tproxy.ui.FlClashCorner
+import com.mihomo.tproxy.ui.FlClashDashboardCard
+import com.mihomo.tproxy.ui.FlClashFlagGlobeBadge
+import com.mihomo.tproxy.ui.FlClashGlowBackdrop
+import com.mihomo.tproxy.ui.GlobeMotion
+import com.mihomo.tproxy.ui.LocalFlClashColors
+import com.mihomo.tproxy.ui.LocalStatusColors
 import com.mihomo.tproxy.ui.RegionAvatar
 import com.mihomo.tproxy.ui.StatusPill
+import com.mihomo.tproxy.ui.TonalBadge
 import com.mihomo.tproxy.ui.TrafficSparklineCard
 import com.mihomo.tproxy.ui.TunClashTheme
 import com.mihomo.tproxy.ui.regionCodeOf
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -119,6 +141,50 @@ class ExpressiveUiTest {
             }
         }
         rule.onNodeWithText("已暂停").assertIsDisplayed()
+    }
+
+    @Test
+    fun globeMotionStartsAtZeroAndConverges() {
+        assertEquals(0f, GlobeMotion.turn(0f), 0.001f)
+        assertEquals(0f, GlobeMotion.swell(0f), 0.001f)
+        val endSec = GlobeMotion.DURATION_MS / 1000f
+        assertTrue("turn should settle near 1", kotlin.math.abs(GlobeMotion.turn(endSec) - 1f) < 0.05f)
+        assertTrue("swell should settle near 0", kotlin.math.abs(GlobeMotion.swell(endSec)) < 0.08f)
+    }
+
+    @Test
+    fun bloomStartToggleAndFlagGlobeHandleStateChanges() {
+        var running by mutableStateOf(false)
+        var country by mutableStateOf("CN")
+
+        rule.setContent {
+            TunClashTheme(darkTheme = false, dynamicColor = false) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FlClashFlagGlobeBadge(
+                        code = country,
+                        size = 46.dp,
+                        loading = false,
+                        active = running,
+                        onClick = { country = if (country == "CN") "JP" else "CN" }
+                    )
+                    FlClashBloomStartToggle(
+                        running = running,
+                        paused = false,
+                        busy = false,
+                        size = 90.dp,
+                        onClick = { running = !running }
+                    )
+                }
+            }
+        }
+
+        rule.onNodeWithContentDescription("开启代理").assertIsDisplayed().performClick()
+        assertTrue(running)
+        rule.onNodeWithContentDescription("关闭代理").assertIsDisplayed()
+
+        rule.onNodeWithContentDescription("刷新出口 IP").assertIsDisplayed().performClick()
+        assertEquals("JP", country)
+        rule.waitForIdle()
     }
 
     @Test
@@ -242,108 +308,244 @@ class ExpressiveUiTest {
     @Composable
     private fun HomePreviewCanvas(showFloatingBanner: Boolean = false) {
         val cs = MaterialTheme.colorScheme
-        Surface(Modifier.fillMaxSize(), color = cs.surface) {
-            Column(Modifier.fillMaxSize()) {
-                Box(Modifier.weight(1f)) {
-                    Column(
-                        Modifier
-                            .fillMaxSize()
-                            .padding(horizontal = 20.dp)
-                    ) {
-                        Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Text("FhClash", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface, modifier = Modifier.weight(1f))
-                            StatusPill(CoreUiState(ready = true, rootOk = true, coreRunning = true, mode = "rule"))
-                            Spacer(Modifier.width(8.dp))
-                            FilledTonalIconButton(onClick = {}, modifier = Modifier.size(40.dp)) {
-                                Icon(Icons.Rounded.Terminal, null, modifier = Modifier.size(19.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(30.dp), color = cs.surfaceContainerLow) {
-                            Column(
-                                Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 14.dp),
-                                horizontalAlignment = Alignment.CenterHorizontally
-                            ) {
-                                Text("智能分流接管中", style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
-                                Spacer(Modifier.height(2.dp))
-                                Text("运行时长 01:24:08 · mihomo v1.19.34", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                                Spacer(Modifier.height(12.dp))
-                                ExpressiveModeBar(selectedMode = "rule", paused = false, onSelect = {})
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = cs.surfaceContainer) {
-                            Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 11.dp), verticalAlignment = Alignment.CenterVertically) {
-                                RegionAvatar(name = "JP 日本·软银 01", selected = true)
-                                Spacer(Modifier.width(12.dp))
-                                Column(Modifier.weight(1f)) {
-                                    Text("当前节点", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
-                                    Text("日本·双栈|软银3", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
-                                    Text("雪山 Link · 87 个节点", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
-                                }
-                                DelayBadge(46)
-                                Spacer(Modifier.width(4.dp))
-                                Icon(Icons.Rounded.ChevronRight, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
-                            }
-                        }
-                        Spacer(Modifier.height(10.dp))
-                        val curve = listOf(120, 260, 410, 380, 620, 940, 810, 1240, 1680, 1420, 1950, 2340, 2100, 1760, 2480, 2920, 2650, 2180, 2540, 3120)
-                        TrafficSparklineCard(
-                            traffic = TrafficUiState(
-                                upSpeed = 186 * 1024L,
-                                downSpeed = 3120 * 1024L,
-                                upTotal = 842L * 1024 * 1024,
-                                downTotal = 6L * 1024 * 1024 * 1024,
-                                history = curve.mapIndexed { idx, d -> TrafficSample(up = (d / 6L + idx * 8) * 1024L, down = d * 1024L) }
-                            ),
-                            coreRunning = true,
-                            onResetTotals = {},
-                            connectionsCount = 18,
-                            memoryBytes = 25_165_824L,
-                            onOpenConnections = {}
-                        )
-                        Spacer(Modifier.height(10.dp))
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Button(onClick = {}, modifier = Modifier.weight(1f).height(44.dp), shape = RoundedCornerShape(18.dp)) {
-                                Icon(Icons.Rounded.Speed, null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("一键测速")
-                            }
-                            FilledTonalButton(onClick = {}, modifier = Modifier.weight(1f).height(44.dp), shape = RoundedCornerShape(18.dp)) {
-                                Icon(Icons.Rounded.Public, null, modifier = Modifier.size(17.dp))
-                                Spacer(Modifier.width(6.dp))
-                                Text("平台检测")
-                            }
-                            FilledTonalIconButton(onClick = {}, modifier = Modifier.size(44.dp)) {
-                                Icon(Icons.Rounded.ExpandMore, null)
-                            }
-                        }
-                    }
-
-                    // Show floating non-shifting handoff pill aligned cleanly over top header
-                    if (showFloatingBanner) Surface(
-                        shape = CircleShape,
-                        color = cs.inverseSurface,
-                        contentColor = cs.inverseOnSurface,
-                        shadowElevation = 6.dp,
-                        modifier = Modifier
-                            .align(Alignment.TopCenter)
-                            .fillMaxWidth()
-                            .padding(top = 10.dp, start = 20.dp, end = 20.dp)
-                            .height(40.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.Center
-                        ) {
-                            Icon(Icons.Rounded.WifiProtectedSetup, null, tint = cs.inversePrimary, modifier = Modifier.size(16.dp))
-                            Spacer(Modifier.width(8.dp))
-                            Text("已切换至蜂窝网络 · 1.2s 重连", style = MaterialTheme.typography.labelMedium, color = cs.inverseOnSurface)
-                        }
+        val fl = LocalFlClashColors.current
+        val status = LocalStatusColors.current
+        Box(
+            Modifier
+                .fillMaxSize()
+                .background(fl.page)
+        ) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    .padding(horizontal = 16.dp)
+            ) {
+                Spacer(Modifier.height(10.dp))
+                Row(
+                    Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        "FhClash",
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = cs.onSurface,
+                        modifier = Modifier.weight(1f)
+                    )
+                    StatusPill(CoreUiState(ready = true, rootOk = true, coreRunning = true, mode = "rule"))
+                    Spacer(Modifier.width(8.dp))
+                    FilledTonalIconButton(onClick = {}, modifier = Modifier.size(40.dp)) {
+                        Icon(Icons.Rounded.Terminal, null, modifier = Modifier.size(19.dp))
                     }
                 }
+                Spacer(Modifier.height(14.dp))
+
+                // FlClash StatusCard (Bloom) preview
+                val btnSize = 90.dp
+                val endPad = 16.dp
+                FlClashDashboardCard(
+                    cornerRadius = FlClashCorner.Card,
+                    contentPadding = PaddingValues(0.dp),
+                    backgroundContent = {
+                        FlClashGlowBackdrop(
+                            running = true,
+                            centerFromEnd = endPad + btnSize / 2f,
+                            buttonSize = btnSize,
+                            modifier = Modifier.matchParentSize()
+                        )
+                    }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(start = 20.dp, top = 18.dp, bottom = 18.dp, end = endPad),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(Icons.Rounded.MonitorHeart, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(17.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("状态", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                                Spacer(Modifier.width(8.dp))
+                                Row(
+                                    Modifier
+                                        .clip(CircleShape)
+                                        .background(status.okContainer)
+                                        .padding(horizontal = 10.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(Modifier.size(6.dp).clip(CircleShape).background(status.ok))
+                                    Spacer(Modifier.width(5.dp))
+                                    Text("运行中", style = MaterialTheme.typography.labelSmall, color = status.onOkContainer)
+                                }
+                            }
+                            Spacer(Modifier.height(14.dp))
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                FlClashFlagGlobeBadge(
+                                    code = "JP",
+                                    size = 46.dp,
+                                    loading = false,
+                                    active = true
+                                )
+                                Spacer(Modifier.width(12.dp))
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        "103.84.216.18",
+                                        style = MaterialTheme.typography.titleMedium.copy(
+                                            fontSize = 18.5.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = cs.onSurface
+                                    )
+                                    Spacer(Modifier.height(5.dp))
+                                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        TonalBadge("代理出口", cs.primaryContainer, cs.onPrimaryContainer)
+                                        TonalBadge("日本 · 东京", fl.block, cs.onSurfaceVariant)
+                                    }
+                                }
+                            }
+                            Spacer(Modifier.height(16.dp))
+                            Row(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+                                Column {
+                                    Text("运行时长", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                                    Spacer(Modifier.height(2.dp))
+                                    Text(
+                                        "01:24:08",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontFeatureSettings = "tnum"),
+                                        color = cs.onSurface
+                                    )
+                                }
+                                Column {
+                                    Text("组织", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                                    Spacer(Modifier.height(2.dp))
+                                    Text("SoftBank Corp.", style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                                }
+                            }
+                        }
+                        Spacer(Modifier.width(10.dp))
+                        FlClashBloomStartToggle(
+                            running = true,
+                            paused = false,
+                            busy = false,
+                            size = btnSize,
+                            onClick = {}
+                        )
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Outbound mode card
+                FlClashDashboardCard(
+                    cornerRadius = FlClashCorner.Card,
+                    contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)
+                ) {
+                    Column(Modifier.fillMaxWidth()) {
+                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Route, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(18.dp))
+                            Spacer(Modifier.width(7.dp))
+                            Text("出站", style = MaterialTheme.typography.titleSmall, color = cs.onSurface, modifier = Modifier.weight(1f))
+                            Row(
+                                Modifier
+                                    .clip(CircleShape)
+                                    .background(fl.block)
+                                    .padding(horizontal = 10.dp, vertical = 5.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Rounded.Apps, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(13.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("全部应用", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                                Icon(Icons.Rounded.ChevronRight, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(14.dp))
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        ExpressiveModeBar(selectedMode = "rule", paused = false, onSelect = {})
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                // Active node card
+                FlClashDashboardCard(
+                    cornerRadius = FlClashCorner.Card,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 15.dp)
+                ) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        RegionAvatar(name = "JP 日本·软银 01", selected = true, circular = true, size = 42.dp)
+                        Spacer(Modifier.width(14.dp))
+                        Column(Modifier.weight(1f)) {
+                            Text("当前节点", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                            Text("日本·双栈|软银3", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+                            Text("雪山 Link · 87 个节点", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                        }
+                        DelayBadge(46)
+                        Spacer(Modifier.width(4.dp))
+                        Icon(Icons.Rounded.ChevronRight, null, tint = cs.onSurfaceVariant, modifier = Modifier.size(20.dp))
+                    }
+                }
+
+                Spacer(Modifier.height(14.dp))
+
+                val curve = listOf(120, 260, 410, 380, 620, 940, 810, 1240, 1680, 1420, 1950, 2340, 2100, 1760, 2480, 2920, 2650, 2180, 2540, 3120)
+                TrafficSparklineCard(
+                    traffic = TrafficUiState(
+                        upSpeed = 186 * 1024L,
+                        downSpeed = 3120 * 1024L,
+                        upTotal = 842L * 1024 * 1024,
+                        downTotal = 6L * 1024 * 1024 * 1024,
+                        history = curve.mapIndexed { idx, d -> TrafficSample(up = (d / 6L + idx * 8) * 1024L, down = d * 1024L) }
+                    ),
+                    coreRunning = true,
+                    onResetTotals = {},
+                    connectionsCount = 18,
+                    memoryBytes = 25_165_824L,
+                    onOpenConnections = {}
+                )
+
+                Spacer(Modifier.height(14.dp))
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Button(onClick = {}, modifier = Modifier.weight(1f).height(44.dp), shape = RoundedCornerShape(18.dp)) {
+                        Icon(Icons.Rounded.Speed, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("一键测速")
+                    }
+                    FilledTonalButton(onClick = {}, modifier = Modifier.weight(1f).height(44.dp), shape = RoundedCornerShape(18.dp)) {
+                        Icon(Icons.Rounded.Public, null, modifier = Modifier.size(17.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("平台检测")
+                    }
+                    FilledTonalIconButton(onClick = {}, modifier = Modifier.size(44.dp)) {
+                        Icon(Icons.Rounded.ExpandMore, null)
+                    }
+                }
+            }
+
+            if (showFloatingBanner) Surface(
+                shape = CircleShape,
+                color = cs.inverseSurface,
+                contentColor = cs.inverseOnSurface,
+                shadowElevation = 6.dp,
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .padding(top = 10.dp, start = 20.dp, end = 20.dp)
+                    .height(40.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.Center
+                ) {
+                    Icon(Icons.Rounded.WifiProtectedSetup, null, tint = cs.inversePrimary, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(8.dp))
+                    Text("已切换至蜂窝网络 · 1.2s 重连", style = MaterialTheme.typography.labelMedium, color = cs.inverseOnSurface)
+                }
+            }
+
+            Box(Modifier.align(Alignment.BottomCenter)) {
                 ExpressiveNavBar(tab = 0, onSelect = {})
             }
         }

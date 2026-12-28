@@ -16,6 +16,7 @@ data class CoreUiState(
     val lastNetworkEvent: String = ""
 ) {
     val connected: Boolean get() = coreRunning && !paused
+    val useProxyForIp: Boolean get() = connected && mode != "direct"
 }
 
 /** Progress of the in-flight "test every node in this group" run. */

@@ -114,18 +114,24 @@ fun HomeScreen(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(LocalFlClashColors.current.page)
+    ) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
         ) {
-            Spacer(Modifier.height(6.dp))
+            Spacer(Modifier.height(8.dp))
 
             // Top header: FhClash brand + status pill + quick live-logs shortcut
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
@@ -154,15 +160,14 @@ fun HomeScreen(
                 enter = expandVertically(ExpressiveMotion.defaultSpatial()) + fadeIn(),
                 exit = shrinkVertically(ExpressiveMotion.defaultSpatial()) + fadeOut()
             ) {
-                Surface(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 10.dp),
-                    shape = RoundedCornerShape(24.dp),
-                    color = cs.errorContainer
+                FlClashDashboardCard(
+                    modifier = Modifier.padding(top = 12.dp),
+                    containerColor = cs.errorContainer,
+                    cornerRadius = FlClashCorner.Card,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(14.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Column(Modifier.weight(1f)) {
@@ -193,9 +198,9 @@ fun HomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(12.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Unified Hero Card: Live Public IP + Runtime Status + Power Switch together (FlClash style)
+            // Unified Hero Card: Live Public IP + Runtime Status + Bloom Start Toggle (FlClash v0.9.7 style)
             HeroIpPowerCard(
                 state = state,
                 ipState = outboundIp,
@@ -215,9 +220,9 @@ fun HomeScreen(
                 }
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Standalone Outbound Mode Card ("出站" + 规则 / 全局 / 直连 + 分应用快捷入口)
+            // Standalone Outbound Mode Card ("出站" + FlClash ConnectedButtonGroup + 分应用快捷入口)
             OutboundModeCard(
                 selectedMode = state.mode,
                 paused = state.paused,
@@ -228,9 +233,9 @@ fun HomeScreen(
                 onOpenApps = onOpenApps
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(14.dp))
 
-            // Active Node Card
+            // Active Node Card (34dp rounded + E1 shadows + circular 3D flipping flag)
             val group = proxies.groups.firstOrNull { it.name == ConfigComposer.TARGET }
                 ?: proxies.groups.firstOrNull { it.type == "Selector" && it.name != "GLOBAL" }
                 ?: proxies.groups.firstOrNull()
@@ -245,23 +250,13 @@ fun HomeScreen(
             val curNode = proxies.nodes.firstOrNull { it.name == current }
             val profileName = profiles.firstOrNull { it.id == activeId }?.name ?: "未选择配置"
 
-            val nodeInteraction = remember { MutableInteractionSource() }
-            Surface(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .expressivePressScale(nodeInteraction, pressedScale = 0.98f),
-                shape = RoundedCornerShape(24.dp),
-                color = cs.surfaceContainerLow
+            FlClashDashboardCard(
+                cornerRadius = FlClashCorner.Card,
+                contentPadding = PaddingValues(horizontal = 18.dp, vertical = 15.dp),
+                onClick = onOpenNodes
             ) {
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clickable(
-                            interactionSource = nodeInteraction,
-                            indication = ripple(),
-                            onClick = onOpenNodes
-                        )
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     val flagOverride = if (state.connected && state.mode != "direct" && outboundIp.countryCode.isNotBlank()) {
@@ -272,9 +267,11 @@ fun HomeScreen(
                     RegionAvatar(
                         name = current.ifBlank { "NET" },
                         selected = state.connected,
-                        overrideCountryCode = flagOverride
+                        overrideCountryCode = flagOverride,
+                        circular = true,
+                        size = 42.dp
                     )
-                    Spacer(Modifier.width(12.dp))
+                    Spacer(Modifier.width(14.dp))
                     Column(Modifier.weight(1f)) {
                         Text(
                             text = "当前节点",
@@ -309,7 +306,7 @@ fun HomeScreen(
                 }
             }
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(14.dp))
 
             // Independent traffic + live connections/memory telemetry collector
             HomeTrafficSection(
@@ -319,7 +316,7 @@ fun HomeScreen(
                 onOpenConnections = onOpenConnections
             )
 
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(14.dp))
 
             // Quick Actions Row
             Row(
@@ -441,7 +438,7 @@ fun HomeScreen(
             }
 
             // Clearance for floating bottom sliding dock
-            Spacer(Modifier.height(98.dp))
+            Spacer(Modifier.height(108.dp))
         }
 
         // Non-shifting floating auto-dismiss network handoff pill
@@ -544,140 +541,93 @@ private fun HeroIpPowerCard(
         busy -> Quad("处理中", cs.primaryContainer, cs.onPrimaryContainer, cs.primary)
         state.connected -> Quad("运行中", status.okContainer, status.onOkContainer, status.ok)
         state.paused -> Quad("已暂停", status.warnContainer, status.onWarnContainer, status.warn)
-        else -> Quad("未运行", cs.surfaceContainerHigh, cs.onSurfaceVariant, cs.outline)
+        else -> Quad("未运行", flBlockColor(), cs.onSurfaceVariant, cs.outline)
     }
 
-    val btnBg by animateColorAsState(
-        targetValue = when {
-            state.connected -> cs.primary
-            state.paused -> status.warnContainer
-            else -> cs.surfaceContainerHigh
-        },
-        animationSpec = ExpressiveMotion.defaultEffects(),
-        label = "heroBtnBg"
-    )
-    val btnFg by animateColorAsState(
-        targetValue = when {
-            state.connected -> cs.onPrimary
-            state.paused -> status.onWarnContainer
-            else -> cs.primary
-        },
-        animationSpec = ExpressiveMotion.defaultEffects(),
-        label = "heroBtnFg"
-    )
+    val buttonSize = 90.dp
+    val buttonEndPad = 16.dp
+    val glowCenterFromEnd = buttonEndPad + buttonSize / 2f
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(28.dp),
-        color = cs.surfaceContainerLow
+    FlClashDashboardCard(
+        cornerRadius = FlClashCorner.Card,
+        contentPadding = PaddingValues(0.dp),
+        backgroundContent = {
+            FlClashGlowBackdrop(
+                running = state.connected,
+                centerFromEnd = glowCenterFromEnd,
+                buttonSize = buttonSize,
+                modifier = Modifier.matchParentSize()
+            )
+        }
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .background(
-                    Brush.horizontalGradient(
-                        colors = listOf(
-                            Color.Transparent,
-                            Color.Transparent,
-                            cs.primary.copy(alpha = if (state.connected) 0.11f else 0.05f)
-                        )
-                    )
-                )
+                .padding(start = 20.dp, top = 18.dp, bottom = 18.dp, end = buttonEndPad),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    // Status header row + compact refresh IP trigger
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Icon(
-                            Icons.Rounded.MonitorHeart,
-                            contentDescription = null,
-                            tint = cs.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
+            Column(modifier = Modifier.weight(1f)) {
+                // Status header row (matches FlClash StatusCardHeader)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Icon(
+                        Icons.Rounded.MonitorHeart,
+                        contentDescription = null,
+                        tint = cs.onSurfaceVariant,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Spacer(Modifier.width(6.dp))
+                    Text(
+                        text = "状态",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = cs.onSurface
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(badgeBg)
+                            .padding(horizontal = 10.dp, vertical = 3.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
                         )
                         Spacer(Modifier.width(5.dp))
                         Text(
-                            text = "状态",
-                            style = MaterialTheme.typography.labelLarge,
-                            color = cs.onSurfaceVariant
+                            text = badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = badgeFg
                         )
-                        Spacer(Modifier.width(8.dp))
-                        Row(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(badgeBg)
-                                .padding(horizontal = 9.dp, vertical = 3.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Box(
-                                Modifier
-                                    .size(6.dp)
-                                    .clip(CircleShape)
-                                    .background(dotColor)
-                            )
-                            Spacer(Modifier.width(5.dp))
-                            Text(
-                                text = badgeText,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = badgeFg
-                            )
-                        }
-                        Spacer(Modifier.width(4.dp))
-                        IconButton(
-                            onClick = onRefreshIp,
-                            enabled = !ipState.loading,
-                            modifier = Modifier.size(26.dp)
-                        ) {
-                            if (ipState.loading && ipState.ip.isNotBlank()) {
-                                ExpressiveLoadingIndicator(modifier = Modifier.size(13.dp), color = cs.primary)
-                            } else {
-                                Icon(
-                                    Icons.Rounded.Refresh,
-                                    contentDescription = "刷新 IP",
-                                    tint = cs.primary,
-                                    modifier = Modifier.size(15.dp)
-                                )
-                            }
-                        }
                     }
+                }
 
-                    Spacer(Modifier.height(10.dp))
+                Spacer(Modifier.height(14.dp))
 
-                    // Country badge + Full Public IP (full width, no eye icon, never truncated for IPv4)
-                    val ipDisplay = when {
-                        ipState.loading && ipState.ip.isBlank() -> "获取 IP 中…"
-                        ipState.error.isNotBlank() -> "IP 获取失败"
-                        ipState.ip.isBlank() -> "点刷新获取 IP"
-                        else -> ipState.ip
-                    }
-                    val isLongIp = ipDisplay.length > 16
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        if (ipState.loading && ipState.countryCode.isBlank()) {
-                            Box(
-                                modifier = Modifier
-                                    .size(30.dp)
-                                    .clip(RoundedCornerShape(10.dp))
-                                    .background(cs.surfaceContainerHigh),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                ExpressiveLoadingIndicator(modifier = Modifier.size(14.dp), color = cs.primary)
-                            }
-                        } else {
-                            RegionFlagAvatar(
-                                code = ipState.countryCode.ifBlank { "NET" },
-                                selected = usingProxy && ipState.countryCode.isNotBlank(),
-                                size = 30.dp
-                            )
-                        }
-                        Spacer(Modifier.width(8.dp))
+                // Circular 3D-flipping country flag (tap to refresh exit IP) + Full IP & route chips
+                val ipDisplay = when {
+                    ipState.loading && ipState.ip.isBlank() -> "获取 IP 中…"
+                    ipState.error.isNotBlank() -> "IP 获取失败"
+                    ipState.ip.isBlank() -> "点击国旗获取 IP"
+                    else -> ipState.ip
+                }
+                val isLongIp = ipDisplay.length > 16
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    FlClashFlagGlobeBadge(
+                        code = ipState.countryCode.ifBlank { "NET" },
+                        size = 46.dp,
+                        loading = ipState.loading,
+                        active = usingProxy && ipState.countryCode.isNotBlank(),
+                        onClick = onRefreshIp
+                    )
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
                         Text(
                             text = ipDisplay,
                             style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = if (isLongIp) 13.5.sp else 18.sp,
+                                fontSize = if (isLongIp) 13.5.sp else 18.5.sp,
                                 lineHeight = if (isLongIp) 18.sp else 23.sp,
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum"
@@ -686,119 +636,90 @@ private fun HeroIpPowerCard(
                             maxLines = if (isLongIp) 2 else 1,
                             softWrap = isLongIp,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .then(
-                                    if (ipState.ip.isNotBlank()) {
-                                        Modifier.clickable { onCopyIp(ipState.ip) }
-                                    } else {
-                                        Modifier
-                                    }
-                                )
+                            modifier = if (ipState.ip.isNotBlank()) {
+                                Modifier.clickable { onCopyIp(ipState.ip) }
+                            } else {
+                                Modifier
+                            }
                         )
-                    }
-
-                    Spacer(Modifier.height(8.dp))
-
-                    // Route & location tags
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        TonalBadge(
-                            if (usingProxy) "代理出口" else "直连网络",
-                            if (usingProxy) cs.primaryContainer else cs.surfaceContainerHigh,
-                            if (usingProxy) cs.onPrimaryContainer else cs.onSurfaceVariant
-                        )
-                        if (locText.isNotBlank()) {
+                        Spacer(Modifier.height(5.dp))
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
                             TonalBadge(
-                                locText,
-                                cs.surfaceContainerHigh,
-                                cs.onSurfaceVariant
+                                if (usingProxy) "代理出口" else "直连网络",
+                                if (usingProxy) cs.primaryContainer else LocalFlClashColors.current.block,
+                                if (usingProxy) cs.onPrimaryContainer else cs.onSurfaceVariant
                             )
-                        }
-                    }
-
-                    Spacer(Modifier.height(12.dp))
-
-                    // Bottom metadata row: Uptime + Organization
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        Column {
-                            Text(
-                                text = "运行时长",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = uptime,
-                                style = MaterialTheme.typography.titleSmall.copy(
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = cs.onSurface
-                            )
-                        }
-                        Column(Modifier.weight(1f)) {
-                            Text(
-                                text = "组织",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = cs.onSurfaceVariant
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            Text(
-                                text = orgText.ifBlank { if (state.coreRunning) "mihomo ${state.version.ifBlank { "ready" }}" else "—" },
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = cs.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
+                            if (locText.isNotBlank()) {
+                                TonalBadge(
+                                    locText,
+                                    LocalFlClashColors.current.block,
+                                    cs.onSurfaceVariant
+                                )
+                            }
                         }
                     }
                 }
 
-                Spacer(Modifier.width(12.dp))
+                Spacer(Modifier.height(16.dp))
 
-                // Right-side big power toggle button
-                val btnInteraction = remember { MutableInteractionSource() }
-                Surface(
-                    modifier = Modifier
-                        .size(68.dp)
-                        .expressivePressScale(btnInteraction, pressedScale = 0.92f),
-                    shape = CircleShape,
-                    color = btnBg,
-                    shadowElevation = if (state.connected) 6.dp else 0.dp
+                // Bottom metadata row: Uptime + Organization
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(18.dp)
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .clickable(
-                                interactionSource = btnInteraction,
-                                indication = ripple(color = btnFg),
-                                enabled = !busy,
-                                onClick = onToggleProxy
+                    Column {
+                        Text(
+                            text = "运行时长",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = uptime,
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
                             ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        if (busy) {
-                            ExpressiveLoadingIndicator(modifier = Modifier.size(26.dp), color = btnFg)
-                        } else {
-                            Icon(
-                                imageVector = if (state.connected) Icons.Rounded.Stop else Icons.Rounded.PowerSettingsNew,
-                                contentDescription = if (state.connected) "关闭代理" else "开启代理",
-                                tint = btnFg,
-                                modifier = Modifier.size(30.dp)
-                            )
-                        }
+                            color = cs.onSurface
+                        )
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Text(
+                            text = "组织",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurfaceVariant
+                        )
+                        Spacer(Modifier.height(2.dp))
+                        Text(
+                            text = orgText.ifBlank { if (state.coreRunning) "mihomo ${state.version.ifBlank { "ready" }}" else "—" },
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = cs.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                     }
                 }
             }
+
+            Spacer(Modifier.width(10.dp))
+
+            // FlClash Bloom start toggle button
+            FlClashBloomStartToggle(
+                running = state.connected,
+                paused = state.paused,
+                busy = busy,
+                size = buttonSize,
+                onClick = onToggleProxy
+            )
         }
     }
 }
+
+@Composable
+private fun flBlockColor(): Color = LocalFlClashColors.current.block
 
 @Composable
 private fun OutboundModeCard(
@@ -811,21 +732,17 @@ private fun OutboundModeCard(
     onOpenApps: () -> Unit
 ) {
     val cs = MaterialTheme.colorScheme
+    val fl = LocalFlClashColors.current
     val perAppBadgeText = when {
         !perAppEnabled -> "全部应用"
         perAppWhitelist -> "仅 $perAppCount 个应用"
         else -> "排除 $perAppCount 个应用"
     }
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = cs.surfaceContainerLow
+    FlClashDashboardCard(
+        cornerRadius = FlClashCorner.Card,
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 14.dp)
-        ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -833,20 +750,20 @@ private fun OutboundModeCard(
                 Icon(
                     Icons.Rounded.Route,
                     contentDescription = null,
-                    tint = cs.primary,
+                    tint = cs.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
                 Spacer(Modifier.width(7.dp))
                 Text(
                     text = "出站",
-                    style = MaterialTheme.typography.titleMedium,
+                    style = MaterialTheme.typography.titleSmall,
                     color = cs.onSurface,
                     modifier = Modifier.weight(1f)
                 )
                 Row(
                     modifier = Modifier
                         .clip(CircleShape)
-                        .background(if (perAppEnabled) cs.primaryContainer else cs.surfaceContainerHigh)
+                        .background(if (perAppEnabled) cs.primaryContainer else fl.block)
                         .clickable(onClick = onOpenApps)
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -871,7 +788,7 @@ private fun OutboundModeCard(
                     )
                 }
             }
-            Spacer(Modifier.height(10.dp))
+            Spacer(Modifier.height(12.dp))
             ExpressiveModeBar(
                 selectedMode = selectedMode,
                 paused = paused,

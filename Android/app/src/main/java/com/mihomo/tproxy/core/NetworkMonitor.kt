@@ -252,11 +252,12 @@ object NetworkRecovery {
         } else {
             false
         }
-        val closed = api.closeAllConnections()
-        val flushed = api.flushDnsCache()
+        // 绑定失败时保留原连接，等重试成功后再统一清理。
+        val closed = rebound && api.closeAllConnections()
+        val flushed = rebound && api.flushDnsCache()
         // Probe only the currently selected group. Testing every auto group recursively
         // re-tests nested leaves and can generate hundreds of probes during handoff.
-        val current = currentGroup(api)
+        val current = if (rebound) currentGroup(api) else null
         val probed = if (current != null && api.groupDelay(current, timeoutMs = probeTimeoutMs) != null) 1 else 0
         val elapsedMs = ((System.nanoTime() - t0) / 1_000_000L).coerceAtLeast(1L)
         NetworkRecoveryResult(

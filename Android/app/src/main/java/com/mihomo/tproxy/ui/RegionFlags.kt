@@ -1,15 +1,28 @@
 package com.mihomo.tproxy.ui
 
+import android.graphics.Bitmap
+import android.graphics.BitmapShader
+import android.graphics.Paint
+import android.graphics.RuntimeShader
+import android.graphics.Shader
+import android.os.Build
+import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -19,22 +32,44 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Canvas as ComposeCanvas
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.util.lerp
 import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.exp
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 private val VECTOR_FLAG_CODES = setOf(
     "JP", "US", "HK", "MO", "SG", "KR", "GB", "UK", "DE", "FR", "NL",
@@ -43,17 +78,609 @@ private val VECTOR_FLAG_CODES = setOf(
 )
 
 /**
- * Full-bleed rounded-squircle country flag avatar rendered with zero-allocation Compose Canvas
- * vector flags for common proxy regions, automatic Unicode flag emoji fallback for rarer ISO
- * countries, and crisp Material icons for strategy groups / direct / unknown nodes.
+ * Exact damped spring analytical solver matching Flutter's `SpringSimulation` for `GlobeMotion`.
+ */
+internal class DampedSpring(
+    frequency: Float,
+    private val dampingRatio: Float,
+    private val start: Float,
+    private val end: Float,
+    private val initialVelocity: Float
+) {
+    private val omega = frequency
+    private val y0 = start - end
+    private val v0 = initialVelocity
+
+    private val omegaD: Float
+    private val r1: Float
+    private val r2: Float
+    private val c1: Float
+    private val c2: Float
+
+    init {
+        when {
+            dampingRatio < 1f -> {
+                omegaD = omega * sqrt(1f - dampingRatio * dampingRatio)
+                r1 = 0f
+                r2 = 0f
+                c1 = y0
+                c2 = (v0 + dampingRatio * omega * y0) / omegaD
+            }
+            dampingRatio == 1f -> {
+                omegaD = 0f
+                r1 = -omega
+                r2 = 0f
+                c1 = y0
+                c2 = v0 + omega * y0
+            }
+            else -> {
+                omegaD = 0f
+                val s = sqrt(dampingRatio * dampingRatio - 1f)
+                r1 = -omega * (dampingRatio - s)
+                r2 = -omega * (dampingRatio + s)
+                c2 = (v0 - r1 * y0) / (r2 - r1)
+                c1 = y0 - c2
+            }
+        }
+    }
+
+    fun x(t: Float): Float {
+        if (t <= 0f) return start
+        return end + when {
+            dampingRatio < 1f -> {
+                val e = exp(-dampingRatio * omega * t)
+                e * (c1 * cos(omegaD * t) + c2 * sin(omegaD * t))
+            }
+            dampingRatio == 1f -> {
+                exp(-omega * t) * (c1 + c2 * t)
+            }
+            else -> {
+                c1 * exp(r1 * t) + c2 * exp(r2 * t)
+            }
+        }
+    }
+
+    fun dx(t: Float): Float {
+        if (t <= 0f) return initialVelocity
+        return when {
+            dampingRatio < 1f -> {
+                val e = exp(-dampingRatio * omega * t)
+                val cosT = cos(omegaD * t)
+                val sinT = sin(omegaD * t)
+                val d = dampingRatio * omega
+                e * ((-d * c1 + omegaD * c2) * cosT + (-d * c2 - omegaD * c1) * sinT)
+            }
+            dampingRatio == 1f -> {
+                exp(-omega * t) * (c2 - omega * (c1 + c2 * t))
+            }
+            else -> {
+                c1 * r1 * exp(r1 * t) + c2 * r2 * exp(r2 * t)
+            }
+        }
+    }
+}
+
+/**
+ * 1:1 port of FlClash `GlobeMotion` from `lib/views/dashboard/widgets/exit_flag_globe.dart`.
+ */
+object GlobeMotion {
+    const val DURATION_MS = 1008
+    const val TILT_RAD: Float = (16.0 * PI / 180.0).toFloat()
+    const val GLOSS: Float = 0.7f
+    const val LIFT: Float = 0.12f
+    private const val DELAY = 0.08f
+    private const val BOUNCE = 0.35f
+
+    private val turnSpring = DampedSpring(9f, 1f - 0.42f * BOUNCE, 0f, 1f, 0f)
+    private val riseSpring = DampedSpring(16.25f, 0.9f, 0f, 1f, 0f)
+
+    private val fallAt: Float = run {
+        var t = DELAY
+        while (turn(t) < 0.78f && t < 2f) {
+            t += 0.001f
+        }
+        t
+    }
+
+    private val fallSpring = DampedSpring(
+        16.25f,
+        1f - 0.6f * BOUNCE,
+        riseSpring.x(fallAt),
+        0f,
+        riseSpring.dx(fallAt)
+    )
+
+    fun turn(seconds: Float): Float =
+        if (seconds <= DELAY) 0f else turnSpring.x(seconds - DELAY)
+
+    fun swell(seconds: Float): Float =
+        if (seconds < fallAt) riseSpring.x(seconds) else fallSpring.x(seconds - fallAt)
+}
+
+/**
+ * AGSL 3D flag globe shader ported from FlClash `shaders/flag_globe.frag`.
+ */
+private const val FLAG_GLOBE_AGSL = """
+uniform float2 uCenter;
+uniform float uSide;
+uniform float uTexSize;
+uniform float uTurn;
+uniform float uTilt;
+uniform float uBulge;
+uniform float uGloss;
+uniform float uScale;
+uniform shader uFront;
+uniform shader uBack;
+
+float2 rot(float2 p, float a) {
+    float c = cos(a), s = sin(a);
+    return float2(c * p.x - s * p.y, s * p.x + c * p.y);
+}
+
+float2 flagUv(float2 w) {
+    float r = length(w);
+    float2 bent = r > 1e-4 ? w / r * asin(min(r, 1.0)) / 1.5707963 : w;
+    float2 uv = rot(mix(w, bent, 0.55 * uBulge), uTilt);
+    return (float2(uv.x, -uv.y) * 0.5 + 0.5) * uTexSize;
+}
+
+half4 main(float2 fragCoord) {
+    float2 p = (fragCoord - uCenter) / (uSide * 0.5);
+    p = float2(p.x, -p.y) / uScale;
+    float r = length(p);
+    float px = 0.5 * uSide * uScale;
+    float edge = clamp((1.0 - r) * px + 0.5, 0.0, 1.0);
+    p /= max(r, 1.0);
+    float z = sqrt(max(0.0, 1.0 - dot(p, p)));
+    float2 q = rot(p, -uTilt);
+    float c = cos(uTurn), s = sin(uTurn);
+    float3 o = float3(q.x * c + z * s, q.y, -q.x * s + z * c);
+    float soft = max(0.012, 1.5 / px);
+    float back = uTurn <= 0.0 ? 0.0 : 1.0 - smoothstep(-soft, soft, o.z);
+    float3 col = mix(
+        uFront.eval(flagUv(o.xy)).rgb,
+        uBack.eval(flagUv(float2(-o.x, o.y))).rgb,
+        back
+    );
+    float3 n = float3(p, z);
+    float3 l = normalize(float3(-0.55, 0.65, 0.75));
+    float diff = max(dot(n, l), 0.0);
+    col *= mix(1.0, 0.42 + 0.78 * diff, uBulge);
+    col *= 1.0 - 0.45 * uBulge * (1.0 - z) * (1.0 - z);
+    float3 h = normalize(l + float3(0.0, 0.0, 1.0));
+    float nh = max(dot(n, h), 0.0001);
+    float spec = 0.95 * pow(nh, 70.0) + 0.28 * pow(nh, 9.0);
+    float rim = max(dot(n, normalize(float3(0.6, -0.75, 0.25))), 0.0);
+    col += uBulge * uGloss * (spec + 0.22 * rim * rim * rim);
+    return half4(half3(min(col, 1.0) * edge), half(edge));
+}
+"""
+
+/**
+ * Renders any flag code into a full-bleed square Bitmap (unmasked so the 3D sphere never samples
+ * transparent rim pixels).
+ */
+private fun renderFlagBitmap(
+    code: String,
+    pixels: Int,
+    fallbackBg: Color,
+    fallbackFg: Color
+): Bitmap {
+    val side = pixels.coerceAtLeast(32)
+    val imageBitmap = ImageBitmap(side, side)
+    val composeCanvas = ComposeCanvas(imageBitmap)
+    val drawScope = CanvasDrawScope()
+    val norm = normalizeFlagCode(code)
+
+    drawScope.draw(
+        density = Density(1f),
+        layoutDirection = LayoutDirection.Ltr,
+        canvas = composeCanvas,
+        size = Size(side.toFloat(), side.toFloat())
+    ) {
+        if (norm in VECTOR_FLAG_CODES) {
+            drawVectorFlag(norm)
+        } else {
+            drawRect(fallbackBg)
+            val native = drawContext.canvas.nativeCanvas
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                textAlign = Paint.Align.CENTER
+                color = fallbackFg.toArgb()
+            }
+            if (isTwoLetterIso(norm)) {
+                p.textSize = side * 0.56f
+                val fm = p.fontMetrics
+                val baseline = side * 0.5f - (fm.ascent + fm.descent) * 0.5f
+                native.drawText(isoToFlagEmoji(norm), side * 0.5f, baseline, p)
+            } else {
+                p.textSize = side * 0.36f
+                p.isFakeBoldText = true
+                val label = when (norm) {
+                    "AUTO" -> "AU"
+                    "FB" -> "FB"
+                    "LB" -> "LB"
+                    "DIR" -> "DI"
+                    else -> "IP"
+                }
+                val fm = p.fontMetrics
+                val baseline = side * 0.5f - (fm.ascent + fm.descent) * 0.5f
+                native.drawText(label, side * 0.5f, baseline, p)
+            }
+        }
+    }
+    return imageBitmap.asAndroidBitmap()
+}
+
+/**
+ * Draws the spinning 3D globe frame using AGSL on Android 13+ (with smooth Canvas 3D flip fallback
+ * for older Android versions and Robolectric test environments).
+ */
+private fun DrawScope.drawFlagGlobeTransition(
+    fromCode: String,
+    toCode: String,
+    fromBitmap: Bitmap,
+    toBitmap: Bitmap,
+    progress: Float,
+    isDark: Boolean,
+    densityPx: Float,
+    shadowPaint: Paint,
+    fallbackPaint: Paint,
+    fallbackBg: Color,
+    fallbackFg: Color
+) {
+    val seconds = progress * GlobeMotion.DURATION_MS / 1000f
+    val turned = GlobeMotion.turn(seconds)
+    val swell = GlobeMotion.swell(seconds)
+    val lit = swell.coerceIn(0f, 1f)
+    val scale = 1f + GlobeMotion.LIFT * swell
+    val side = size.minDimension
+    val cx = size.width * 0.5f
+    val cy = size.height * 0.5f
+    val radius = side * 0.5f
+
+    // 1. Dynamic lifted MARK shadows
+    drawContext.canvas.nativeCanvas.drawMarkCircleShadow(
+        cx = cx,
+        cy = cy,
+        radius = radius,
+        isDark = isDark,
+        density = densityPx,
+        lit = lit,
+        scale = scale,
+        paint = shadowPaint
+    )
+
+    val past = turned >= 1f
+    val angleRad = ((if (past) turned - 1f else turned) * PI).toFloat()
+
+    // 2. Hardware AGSL shader on Android 13+
+    val shaderRendered = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+        runCatching {
+            val shader = RuntimeShader(FLAG_GLOBE_AGSL)
+            val texSide = fromBitmap.width.toFloat()
+            val frontBmp = if (past) toBitmap else fromBitmap
+            val backBmp = toBitmap
+            val frontShader = BitmapShader(frontBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            val backShader = BitmapShader(backBmp, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+            shader.setFloatUniform("uCenter", cx, cy)
+            shader.setFloatUniform("uSide", side)
+            shader.setFloatUniform("uTexSize", texSide)
+            shader.setFloatUniform("uTurn", angleRad)
+            shader.setFloatUniform("uTilt", GlobeMotion.TILT_RAD)
+            shader.setFloatUniform("uBulge", lit)
+            shader.setFloatUniform("uGloss", GlobeMotion.GLOSS)
+            shader.setFloatUniform("uScale", scale)
+            shader.setInputShader("uFront", frontShader)
+            shader.setInputShader("uBack", backShader)
+            fallbackPaint.shader = shader
+            val drawR = radius * scale + 2f
+            drawContext.canvas.nativeCanvas.drawCircle(cx, cy, drawR, fallbackPaint)
+            fallbackPaint.shader = null
+            true
+        }.getOrDefault(false)
+    } else {
+        false
+    }
+
+    if (shaderRendered) return
+
+    // 3. Smooth Canvas 3D flip + specular lighting fallback (API < 33 / Robolectric)
+    val cosA = cos(angleRad)
+    val showingBack = cosA < 0f
+    val activeCode = if (past || showingBack) toCode else fromCode
+    val activeBitmap = if (past || showingBack) toBitmap else fromBitmap
+    val sx = kotlin.math.abs(cosA).coerceAtLeast(0.06f) * scale
+    val sy = scale
+
+    val native = drawContext.canvas.nativeCanvas
+    native.save()
+    val clipPath = android.graphics.Path().apply {
+        addCircle(cx, cy, radius * scale, android.graphics.Path.Direction.CW)
+    }
+    native.clipPath(clipPath)
+    native.translate(cx, cy)
+    native.rotate(if (lit > 0.01f) -16f * lit else 0f)
+    native.scale(sx, sy)
+    native.translate(-radius, -radius)
+    val dest = android.graphics.RectF(0f, 0f, side, side)
+    if (normalizeFlagCode(activeCode) in VECTOR_FLAG_CODES || isTwoLetterIso(normalizeFlagCode(activeCode))) {
+        native.drawBitmap(activeBitmap, null, dest, null)
+    } else {
+        val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fallbackBg.toArgb() }
+        native.drawRect(dest, bgPaint)
+        val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = fallbackFg.toArgb()
+            textAlign = Paint.Align.CENTER
+            textSize = side * 0.36f
+            isFakeBoldText = true
+        }
+        val fm = txtPaint.fontMetrics
+        native.drawText(activeCode.take(2), side * 0.5f, side * 0.5f - (fm.ascent + fm.descent) * 0.5f, txtPaint)
+    }
+    native.restore()
+
+    // Subtle spherical specular highlight during flip
+    if (lit > 0.02f) {
+        drawCircle(
+            brush = androidx.compose.ui.graphics.Brush.radialGradient(
+                colors = listOf(
+                    Color.White.copy(alpha = 0.42f * lit),
+                    Color.Transparent
+                ),
+                center = Offset(cx - radius * 0.32f * scale, cy - radius * 0.34f * scale),
+                radius = radius * 0.85f * scale
+            ),
+            radius = radius * scale,
+            center = Offset(cx, cy)
+        )
+    }
+}
+
+/**
+ * FlClash-style circular country flag badge with 3D spinning globe transition (AGSL shader on
+ * Android 13+, smooth Canvas flip fallback on older devices) and an outer activity ring when
+ * probing/loading.
+ */
+@Composable
+fun FlClashFlagGlobeBadge(
+    code: String,
+    modifier: Modifier = Modifier,
+    size: Dp = 48.dp,
+    loading: Boolean = false,
+    active: Boolean = true,
+    onClick: (() -> Unit)? = null
+) {
+    val cs = MaterialTheme.colorScheme
+    val fl = LocalFlClashColors.current
+    val isDark = fl.isDark
+    val density = LocalDensity.current
+    val view = LocalView.current
+    val norm = normalizeFlagCode(code)
+    val texPx = remember(size, density) { with(density) { (size.toPx() * 2f).toInt().coerceIn(64, 192) } }
+
+    var shownCode by remember { mutableStateOf(norm) }
+    var animFrom by remember { mutableStateOf<String?>(null) }
+    var animTo by remember { mutableStateOf<String?>(null) }
+    var pendingCode by remember { mutableStateOf<String?>(null) }
+    val swap = remember { Animatable(0f) }
+
+    val isFlipping = animFrom != null && animTo != null
+
+    LaunchedEffect(norm) {
+        if (norm == shownCode && !isFlipping) {
+            pendingCode = null
+            return@LaunchedEffect
+        }
+        if (isFlipping) {
+            pendingCode = norm
+            return@LaunchedEffect
+        }
+        animFrom = shownCode
+        animTo = norm
+    }
+
+    LaunchedEffect(animFrom, animTo) {
+        val from = animFrom ?: return@LaunchedEffect
+        val to = animTo ?: return@LaunchedEffect
+        swap.snapTo(0f)
+        swap.animateTo(1f, tween(durationMillis = GlobeMotion.DURATION_MS, easing = LinearEasing))
+        shownCode = to
+        animFrom = null
+        animTo = null
+        val next = pendingCode
+        pendingCode = null
+        if (next != null && next != to) {
+            animFrom = to
+            animTo = next
+        } else if (from != to && norm != to) {
+            animFrom = to
+            animTo = norm
+        }
+    }
+
+    val fallbackBg = fl.inset
+    val fallbackFg = if (active) cs.onSurface else cs.onSurfaceVariant
+    val shadowPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+    val shaderPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
+
+    val fromBmp = remember(animFrom, texPx, fallbackBg, fallbackFg) {
+        animFrom?.let { renderFlagBitmap(it, texPx, fallbackBg, fallbackFg) }
+    }
+    val toBmp = remember(animTo, texPx, fallbackBg, fallbackFg) {
+        animTo?.let { renderFlagBitmap(it, texPx, fallbackBg, fallbackFg) }
+    }
+
+    val interaction = remember { MutableInteractionSource() }
+    val ringSize = size + 10.dp
+
+    Box(
+        modifier = modifier
+            .size(size)
+            .then(
+                if (onClick != null) {
+                    Modifier
+                        .flClashElasticPress(interaction, pressedScale = 1.08f)
+                        .semantics {
+                            role = Role.Button
+                            contentDescription = "刷新出口 IP"
+                        }
+                        .clickable(
+                            interactionSource = interaction,
+                            indication = null,
+                            enabled = !loading,
+                            onClick = {
+                                view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
+                                onClick()
+                            }
+                        )
+                } else {
+                    Modifier
+                }
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        if (isFlipping && fromBmp != null && toBmp != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                drawFlagGlobeTransition(
+                    fromCode = animFrom!!,
+                    toCode = animTo!!,
+                    fromBitmap = fromBmp,
+                    toBitmap = toBmp,
+                    progress = swap.value,
+                    isDark = isDark,
+                    densityPx = density.density,
+                    shadowPaint = shadowPaint,
+                    fallbackPaint = shaderPaint,
+                    fallbackBg = fallbackBg,
+                    fallbackFg = fallbackFg
+                )
+            }
+        } else {
+            // Static crisp circular flag with MARK shadow
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .flClashShadow(cornerRadius = size / 2f, style = FlClashShadowStyle.MARK, isDark = isDark)
+                    .clip(CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                StaticFlagContent(
+                    code = shownCode,
+                    selected = active,
+                    fallbackBg = fallbackBg,
+                    fallbackFg = fallbackFg
+                )
+            }
+        }
+
+        // Loading orbit ring around the circular flag (matches FlClash ActivityIndicator)
+        if (loading) {
+            ExpressiveLoadingIndicator(
+                modifier = Modifier.size(ringSize),
+                color = cs.primary.copy(alpha = 0.72f)
+            )
+        }
+    }
+}
+
+@Composable
+private fun StaticFlagContent(
+    code: String,
+    selected: Boolean,
+    fallbackBg: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
+    fallbackFg: Color = MaterialTheme.colorScheme.onSurfaceVariant
+) {
+    val cs = MaterialTheme.colorScheme
+    when {
+        code in VECTOR_FLAG_CODES -> {
+            Canvas(Modifier.fillMaxSize()) {
+                drawVectorFlag(code)
+            }
+        }
+        code == "AUTO" || code == "FB" || code == "LB" -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(if (selected) cs.primary else fallbackBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.AutoAwesome,
+                    contentDescription = "策略组",
+                    tint = if (selected) cs.onPrimary else fallbackFg,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        code == "DIR" -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(if (selected) cs.primary else fallbackBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Bolt,
+                    contentDescription = "直连",
+                    tint = if (selected) cs.onPrimary else fallbackFg,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        isTwoLetterIso(code) -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(if (selected) cs.primaryContainer else fallbackBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Text(
+                    text = isoToFlagEmoji(code),
+                    fontSize = 22.sp
+                )
+            }
+        }
+        else -> {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(if (selected) cs.primary.copy(alpha = 0.14f) else fallbackBg),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    Icons.Rounded.Public,
+                    contentDescription = null,
+                    tint = if (selected) cs.primary else fallbackFg,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Full-bleed country flag avatar. When [circular] is true it uses the FlClash 3D globe flipping
+ * animation; otherwise it keeps the crisp rounded-squircle shape with smooth fade cross-over.
  */
 @Composable
 fun RegionFlagAvatar(
     code: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
-    size: Dp = 42.dp
+    size: Dp = 42.dp,
+    circular: Boolean = false
 ) {
+    if (circular) {
+        FlClashFlagGlobeBadge(
+            code = code,
+            modifier = modifier,
+            size = size,
+            loading = false,
+            active = selected
+        )
+        return
+    }
+
     val cs = MaterialTheme.colorScheme
     val normalized = normalizeFlagCode(code)
     val shape = RoundedCornerShape(14.dp)
@@ -70,82 +697,19 @@ fun RegionFlagAvatar(
         },
         label = "regionFlag"
     ) { target ->
-        when {
-            target in VECTOR_FLAG_CODES -> {
-                Box(
-                    modifier = modifier
-                        .size(size)
-                        .clip(shape)
-                        .border(if (selected) 1.4.dp else 0.75.dp, borderColor, shape)
-                ) {
-                    Canvas(Modifier.fillMaxSize()) {
-                        drawVectorFlag(target)
+        Box(
+            modifier = modifier
+                .size(size)
+                .clip(shape)
+                .then(
+                    if (target in VECTOR_FLAG_CODES || isTwoLetterIso(target)) {
+                        Modifier.border(if (selected) 1.4.dp else 0.75.dp, borderColor, shape)
+                    } else {
+                        Modifier
                     }
-                }
-            }
-            target == "AUTO" || target == "FB" || target == "LB" -> {
-                Box(
-                    modifier = modifier
-                        .size(size)
-                        .clip(shape)
-                        .background(if (selected) cs.primary else cs.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.AutoAwesome,
-                        contentDescription = "策略组",
-                        tint = if (selected) cs.onPrimary else cs.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            target == "DIR" -> {
-                Box(
-                    modifier = modifier
-                        .size(size)
-                        .clip(shape)
-                        .background(if (selected) cs.primary else cs.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.Bolt,
-                        contentDescription = "直连",
-                        tint = if (selected) cs.onPrimary else cs.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
-            isTwoLetterIso(target) -> {
-                Box(
-                    modifier = modifier
-                        .size(size)
-                        .clip(shape)
-                        .background(if (selected) cs.primaryContainer else cs.surfaceContainerHigh)
-                        .border(if (selected) 1.2.dp else 0.75.dp, borderColor, shape),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = isoToFlagEmoji(target),
-                        fontSize = 22.sp
-                    )
-                }
-            }
-            else -> {
-                Box(
-                    modifier = modifier
-                        .size(size)
-                        .clip(shape)
-                        .background(if (selected) cs.primary else cs.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.Public,
-                        contentDescription = null,
-                        tint = if (selected) cs.onPrimary else cs.onSurfaceVariant,
-                        modifier = Modifier.size(20.dp)
-                    )
-                }
-            }
+                )
+        ) {
+            StaticFlagContent(code = target, selected = selected)
         }
     }
 }

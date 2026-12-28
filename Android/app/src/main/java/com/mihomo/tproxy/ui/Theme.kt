@@ -61,6 +61,38 @@ private val LightStatusColors = StatusColors(
 
 val LocalStatusColors = staticCompositionLocalOf { DarkStatusColors }
 
+/**
+ * FlClash SurfaceLevel palette mirroring `prism_ui/lib/surface.dart` + `color.dart`.
+ * Light: soft paper-gray page canvas with crisp white floating cards.
+ * Dark: stepped tonal elevation (_darkCardTone=15, _darkBlockTone=21, _darkInsetTone=27).
+ */
+@Immutable
+data class FlClashPalette(
+    val page: Color,
+    val card: Color,
+    val block: Color,
+    val inset: Color,
+    val isDark: Boolean
+)
+
+private val DarkFlClashPalette = FlClashPalette(
+    page = Color(0xFF0E1014),
+    card = Color(0xFF1C1F26),
+    block = Color(0xFF262A33),
+    inset = Color(0xFF323742),
+    isDark = true
+)
+
+private val LightFlClashPalette = FlClashPalette(
+    page = Color(0xFFF2F3F7),
+    card = Color(0xFFFFFFFF),
+    block = Color(0xFFF0F2F6),
+    inset = Color(0xFFE4E7EE),
+    isDark = false
+)
+
+val LocalFlClashColors = staticCompositionLocalOf { DarkFlClashPalette }
+
 /** Clean neutral dark palette paired with FhClash brand blue (no Monet/dynamic tint). */
 private val FhClashDarkScheme = darkColorScheme(
     primary = Color(0xFF5E8BFF),
@@ -79,17 +111,17 @@ private val FhClashDarkScheme = darkColorScheme(
     onError = Color(0xFF450A0A),
     errorContainer = Color(0xFF5C1B1B),
     onErrorContainer = Color(0xFFFECACA),
-    background = Color(0xFF111318),
+    background = Color(0xFF0E1014),
     onBackground = Color(0xFFF1F5F9),
-    surface = Color(0xFF111318),
+    surface = Color(0xFF0E1014),
     onSurface = Color(0xFFF1F5F9),
-    surfaceVariant = Color(0xFF282D38),
+    surfaceVariant = Color(0xFF262A33),
     onSurfaceVariant = Color(0xFF94A3B8),
-    surfaceContainerLowest = Color(0xFF0C0E12),
-    surfaceContainerLow = Color(0xFF1A1D24),
-    surfaceContainer = Color(0xFF20242D),
-    surfaceContainerHigh = Color(0xFF272C37),
-    surfaceContainerHighest = Color(0xFF313745),
+    surfaceContainerLowest = Color(0xFF0A0C0F),
+    surfaceContainerLow = Color(0xFF1C1F26),
+    surfaceContainer = Color(0xFF1C1F26),
+    surfaceContainerHigh = Color(0xFF262A33),
+    surfaceContainerHighest = Color(0xFF323742),
     outline = Color(0xFF64748B),
     outlineVariant = Color(0xFF2E3440)
 )
@@ -112,17 +144,17 @@ private val FhClashLightScheme = lightColorScheme(
     onError = Color(0xFFFFFFFF),
     errorContainer = Color(0xFFFEE2E2),
     onErrorContainer = Color(0xFF7F1D1D),
-    background = Color(0xFFF4F6FA),
+    background = Color(0xFFF2F3F7),
     onBackground = Color(0xFF111827),
-    surface = Color(0xFFF4F6FA),
+    surface = Color(0xFFF2F3F7),
     onSurface = Color(0xFF111827),
-    surfaceVariant = Color(0xFFE5EAF2),
+    surfaceVariant = Color(0xFFE4E7EE),
     onSurfaceVariant = Color(0xFF64748B),
     surfaceContainerLowest = Color(0xFFFFFFFF),
     surfaceContainerLow = Color(0xFFFFFFFF),
-    surfaceContainer = Color(0xFFFFFFFF),
-    surfaceContainerHigh = Color(0xFFEDF1F7),
-    surfaceContainerHighest = Color(0xFFE2E8F0),
+    surfaceContainer = Color(0xFFF0F2F6),
+    surfaceContainerHigh = Color(0xFFEAECEF),
+    surfaceContainerHighest = Color(0xFFE2E5EC),
     outline = Color(0xFF94A3B8),
     outlineVariant = Color(0xFFDCE3ED)
 )
@@ -233,8 +265,12 @@ fun TunClashTheme(
 ) {
     val colorScheme = if (darkTheme) FhClashDarkScheme else FhClashLightScheme
     val statusColors = if (darkTheme) DarkStatusColors else LightStatusColors
+    val flClashColors = if (darkTheme) DarkFlClashPalette else LightFlClashPalette
 
-    CompositionLocalProvider(LocalStatusColors provides statusColors) {
+    CompositionLocalProvider(
+        LocalStatusColors provides statusColors,
+        LocalFlClashColors provides flClashColors
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             shapes = ExpressiveShapes,

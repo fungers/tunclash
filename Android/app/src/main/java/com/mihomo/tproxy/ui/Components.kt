@@ -166,8 +166,8 @@ fun ExpressiveLoadingIndicator(
 }
 
 /**
- * M3 Expressive Connected Mode Button Group:
- * Outer ends have 24dp radius; inner edges are 6dp, and the selected item morphs to a full 24dp pill!
+ * FlClash ConnectedButtonGroup mode switch:
+ * Outer ends 26dp, inner corners 12dp, selected button morphs into a full 26dp pill with icon + label.
  */
 @Composable
 fun ExpressiveModeBar(
@@ -176,50 +176,55 @@ fun ExpressiveModeBar(
     modifier: Modifier = Modifier,
     onSelect: (String) -> Unit
 ) {
+    val fl = LocalFlClashColors.current
+    val cs = MaterialTheme.colorScheme
     val options = remember {
         listOf(
-            "rule" to "规则",
-            "global" to "全局",
-            "direct" to "直连"
+            Triple("rule", "规则", Icons.Rounded.AutoAwesome),
+            Triple("global", "全局", Icons.Rounded.Public),
+            Triple("direct", "直连", Icons.Rounded.Hub)
         )
     }
     Row(
         modifier = modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.spacedBy(3.dp)
     ) {
-        options.forEachIndexed { index, (value, label) ->
+        options.forEachIndexed { index, (value, label, icon) ->
             val selected = !paused && selectedMode == value
             val isFirst = index == 0
             val isLast = index == options.lastIndex
 
+            val outer = FlClashCorner.ConnectedOuter
+            val inner = FlClashCorner.ConnectedInner
+
             val topStart by animateDpAsState(
-                targetValue = if (selected || isFirst) 24.dp else 8.dp,
-                animationSpec = ExpressiveMotion.fastSpatial(),
+                targetValue = if (selected || isFirst) outer else inner,
+                animationSpec = tween(durationMillis = 240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                 label = "modeTS$index"
             )
             val topEnd by animateDpAsState(
-                targetValue = if (selected || isLast) 24.dp else 8.dp,
-                animationSpec = ExpressiveMotion.fastSpatial(),
+                targetValue = if (selected || isLast) outer else inner,
+                animationSpec = tween(durationMillis = 240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                 label = "modeTE$index"
             )
             val bottomStart by animateDpAsState(
-                targetValue = if (selected || isFirst) 24.dp else 8.dp,
-                animationSpec = ExpressiveMotion.fastSpatial(),
+                targetValue = if (selected || isFirst) outer else inner,
+                animationSpec = tween(durationMillis = 240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                 label = "modeBS$index"
             )
             val bottomEnd by animateDpAsState(
-                targetValue = if (selected || isLast) 24.dp else 8.dp,
-                animationSpec = ExpressiveMotion.fastSpatial(),
+                targetValue = if (selected || isLast) outer else inner,
+                animationSpec = tween(durationMillis = 240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                 label = "modeBE$index"
             )
             val bg by animateColorAsState(
-                targetValue = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                animationSpec = ExpressiveMotion.fastEffects(),
+                targetValue = if (selected) cs.primary else fl.block,
+                animationSpec = tween(durationMillis = 240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                 label = "modeBg$index"
             )
             val fg by animateColorAsState(
-                targetValue = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                animationSpec = ExpressiveMotion.fastEffects(),
+                targetValue = if (selected) cs.onPrimary else cs.onSurfaceVariant,
+                animationSpec = tween(durationMillis = 240, easing = androidx.compose.animation.core.FastOutSlowInEasing),
                 label = "modeFg$index"
             )
 
@@ -231,11 +236,11 @@ fun ExpressiveModeBar(
             )
             val interaction = remember { MutableInteractionSource() }
             val view = LocalView.current
-            Row(
+            Column(
                 modifier = Modifier
-                    .weight(if (selected) 1.15f else 1f)
-                    .height(40.dp)
-                    .expressivePressScale(interaction, pressedScale = 0.96f)
+                    .weight(1f)
+                    .height(52.dp)
+                    .flClashElasticPress(interaction, pressedScale = 1.04f)
                     .clip(shape)
                     .background(bg)
                     .clickable(
@@ -246,22 +251,20 @@ fun ExpressiveModeBar(
                             onSelect(value)
                         }
                     ),
-                horizontalArrangement = Arrangement.Center,
-                verticalAlignment = Alignment.CenterVertically
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center
             ) {
-                if (selected) {
-                    Icon(
-                        Icons.Rounded.Check,
-                        contentDescription = null,
-                        tint = fg,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(Modifier.width(5.dp))
-                }
+                Icon(
+                    imageVector = icon,
+                    contentDescription = null,
+                    tint = fg,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(Modifier.height(2.dp))
                 Text(
                     text = label,
                     color = fg,
-                    style = MaterialTheme.typography.labelLarge
+                    style = MaterialTheme.typography.labelMedium
                 )
             }
         }
@@ -269,7 +272,7 @@ fun ExpressiveModeBar(
 }
 
 /**
- * Live throughput card with tabular numbers and a real-time dual-series cubic Bezier sparkline.
+ * Live throughput card styled with FlClashDashboardCard (34dp corners + E1 shadows) and inner tonal blocks.
  */
 @Composable
 fun TrafficSparklineCard(
@@ -282,12 +285,14 @@ fun TrafficSparklineCard(
     onOpenConnections: (() -> Unit)? = null
 ) {
     val cs = MaterialTheme.colorScheme
-    Surface(
-        modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(26.dp),
-        color = cs.surfaceContainerLow
+    val fl = LocalFlClashColors.current
+    FlClashDashboardCard(
+        modifier = modifier,
+        containerColor = fl.card,
+        cornerRadius = FlClashCorner.Card,
+        contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 20.dp, vertical = 16.dp)
     ) {
-        Column(Modifier.padding(horizontal = 16.dp, vertical = 12.dp)) {
+        Column(Modifier.fillMaxWidth()) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
@@ -368,7 +373,7 @@ fun TrafficSparklineCard(
                 }
             }
 
-            Spacer(Modifier.height(8.dp))
+            Spacer(Modifier.height(10.dp))
 
             // Smooth dual-series Bezier sparkline harmonized with active Material You colorScheme
             val downColor = cs.primary
@@ -377,7 +382,7 @@ fun TrafficSparklineCard(
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(36.dp)
+                    .height(38.dp)
             ) {
                 val w = size.width
                 val h = size.height
@@ -470,15 +475,15 @@ fun TrafficSparklineCard(
                         modifier = Modifier
                             .weight(1f)
                             .expressivePressScale(connInteraction, 0.97f)
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(cs.surfaceContainer)
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(fl.block)
                             .clickable(
                                 interactionSource = connInteraction,
                                 indication = ripple(),
                                 enabled = coreRunning,
                                 onClick = onOpenConnections
                             )
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -506,9 +511,9 @@ fun TrafficSparklineCard(
 
                     Row(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(cs.surfaceContainer)
-                            .padding(horizontal = 10.dp, vertical = 7.dp),
+                            .clip(RoundedCornerShape(16.dp))
+                            .background(fl.block)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -845,7 +850,9 @@ fun RegionAvatar(
     name: String,
     selected: Boolean,
     modifier: Modifier = Modifier,
-    overrideCountryCode: String = ""
+    overrideCountryCode: String = "",
+    circular: Boolean = false,
+    size: Dp = 40.dp
 ) {
     val resolvedCode = remember(name, overrideCountryCode) {
         overrideCountryCode.trim().uppercase().ifBlank { regionCodeOf(name) }
@@ -854,7 +861,8 @@ fun RegionAvatar(
         code = resolvedCode,
         selected = selected,
         modifier = modifier,
-        size = 40.dp
+        size = size,
+        circular = circular
     )
 }
 

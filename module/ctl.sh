@@ -486,6 +486,39 @@ notify_handoff() {
   fi
 }
 
+# 两端按出口和地址去重。锁目录内用进程号标记本次操作，超时接管后旧请求无法解锁。
+HANDOFF=$DIR/run/handoff
+claim_handoff() {
+  local side="$1" key="$2" now age stamp
+  now=$(date +%s)
+  if ! mkdir "$HANDOFF" 2>/dev/null; then
+    stamp=$(stat -c %Y "$HANDOFF" 2>/dev/null) || return 1
+    age=$((now - stamp))
+    [ "$age" -ge 30 ] || [ "$age" -lt 0 ] || return 1
+    rm -f "$HANDOFF"/owner.*
+    rmdir "$HANDOFF" 2>/dev/null && mkdir "$HANDOFF" 2>/dev/null || return 1
+  fi
+  if [ -f "$HANDOFF.done" ]; then
+    stamp=$(stat -c %Y "$HANDOFF.done" 2>/dev/null)
+    age=$((now - stamp))
+    if [ "$age" -ge 0 ] && [ "$age" -le 5 ] && [ "$(cat "$HANDOFF.done")" = "$side|$key" ]; then
+      rm -f "$HANDOFF.done"
+      rmdir "$HANDOFF"
+      return 2
+    fi
+    rm -f "$HANDOFF.done"
+  fi
+  printf '%s' "$key" > "$HANDOFF/owner.$$" || return 1
+}
+
+finish_handoff() {
+  local file="$HANDOFF/owner.$1"
+  [ -f "$file" ] || return 1
+  if [ -n "$2" ]; then printf '%s' "$2|$(cat "$file")" > "$HANDOFF.done"; fi
+  rm -f "$file"
+  rmdir "$HANDOFF" 2>/dev/null
+}
+
 rebind_uplink() {
   target_if="$1"
   live_cfg="$2"
@@ -553,19 +586,31 @@ netwatch_loop() {
       cur_if="$(default_uplink_iface)"
       cur_ip="$(iface_ip_sig "$cur_if")"
       [ -n "$cur_if" ] || continue
+      if [ "$cur_if" = "$prev_if" ] && [ "$cur_ip" = "$prev_ip" ]; then continue; fi
+      claim_handoff root "$cur_if|$cur_ip"
+      claim=$?
+      if [ "$claim" = 2 ]; then
+        prev_if="$cur_if"
+        prev_ip="$cur_ip"
+        continue
+      fi
+      [ "$claim" = 0 ] || continue
       same_if=0
       [ "$cur_if" = "$prev_if" ] && same_if=1
       live_cfg="$(raw_http GET /configs "")"
       if [ "$same_if" = "1" ] || ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
         if rebind_uplink "$cur_if" "$live_cfg"; then
+          finish_handoff "$$" app
           prev_if="$cur_if"
           prev_ip="$cur_ip"
           echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
           [ "$same_if" = "0" ] && notify_handoff "$cur_if"
         else
+          finish_handoff "$$"
           echo "level=warning msg=\"[netwatch] failed to rebind outbound interface => $cur_if; will retry\"" >> "$LOGF"
         fi
       else
+        finish_handoff "$$"
         prev_if="$cur_if"
         prev_ip="$cur_ip"
       fi
@@ -574,10 +619,14 @@ netwatch_loop() {
       # before network was ready, or a config reload cleared interface-name), pin it.
       live_cfg="$(raw_http GET /configs "")"
       if [ -n "$live_cfg" ] && ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
+        claim_handoff root "$cur_if|$cur_ip" || continue
         if rebind_uplink "$cur_if" "$live_cfg"; then
+          finish_handoff "$$" app
           prev_if="$cur_if"
           prev_ip="$cur_ip"
           echo "level=info msg=\"[netwatch] self-healed outbound interface => $cur_if ($cur_ip)\"" >> "$LOGF"
+        else
+          finish_handoff "$$"
         fi
       fi
     fi
@@ -601,6 +650,8 @@ netwatch_loop() {
 
 start_netwatch() {
   stop_netwatch
+  rm -f "$HANDOFF.done" "$HANDOFF"/owner.*
+  rmdir "$HANDOFF" 2>/dev/null
   nohup sh "$0" netwatch >/dev/null 2>&1 &
   echo $! > "$WATCH_PIDF"
 }
@@ -751,6 +802,14 @@ stop() {
 }
 
 case "$1" in
+  claim-handoff)
+    claim_handoff app "$2|$(iface_ip_sig "$2")"
+    case "$?" in
+      0) echo "$$" ;;
+      2) echo handled ;;
+      *) echo busy ;;
+    esac ;;
+  finish-handoff) finish_handoff "$2" "$3" ;;
   start) start ;;
   stop) stop ;;
   restart) stop; sleep 0.5; start ;;

@@ -140,6 +140,7 @@ class CoreRepository(
     private val probeApi: MihomoApi = MihomoApi(settingsRepo.secret, CoreManager.PROBE_PORT)
 
     private val engineMutex = Mutex()
+    private val handoffMutex = Mutex()
     private val logBufferLock = Any()
     private val logRingBuffer = ArrayDeque<String>(400)
     @Volatile
@@ -363,22 +364,19 @@ class CoreRepository(
         _coreState.update { it.copy(lastNetworkEvent = "") }
     }
 
-    /** 切网期间默认出口可能再次变化，每次重试都重新读取。 */
-    private suspend fun recoverUplink(): Boolean {
-        var failedUplink = ""
-        for (attempt in 0 until 3) {
-            if (attempt > 0) delay(400L * attempt)
-            val uplink = currentValidUplink()
-            if (uplink.isBlank()) continue
+    /** 旧回调只能恢复原出口，切换到其他网络时由新回调接管。 */
+    private suspend fun recoverUplink(uplink: String, startedAt: Long): Boolean {
+        for (waitMs in listOf(400L, 800L, 1600L, 2400L, 3200L)) {
+            delay(waitMs)
+            if (_coreState.value.startedAt != startedAt || currentValidUplink() != uplink) return false
+            if (api.configs()?.optString("interface-name") == uplink) return true
             if (api.setInterfaceName(uplink)) {
                 api.closeAllConnections()
                 api.flushDnsCache()
                 return true
             }
-            failedUplink = uplink
         }
-        // 仅在失败的出口仍是当前出口时恢复直连，其他情况等待网络回调或 netwatch。
-        if (failedUplink.isNotBlank() && currentValidUplink() == failedUplink) stopProxyForSafety()
+        stopProxyForSafety(uplink, startedAt)
         return false
     }
 
@@ -386,7 +384,11 @@ class CoreRepository(
      * Last resort when the proxy cannot be recovered after a network change: stop it so
      * policy routing is removed and the phone falls back to normal direct networking.
      */
-    private suspend fun stopProxyForSafety() = engineMutex.withLock {
+    private suspend fun stopProxyForSafety(uplink: String, startedAt: Long) = engineMutex.withLock {
+        val state = _coreState.value
+        if (!state.coreRunning || state.paused || state.startedAt != startedAt || startedAt <= 0L) return@withLock
+        val config = api.configs() ?: return@withLock
+        if (config.optString("interface-name") == uplink || currentValidUplink() != uplink) return@withLock
         expectingStop = true
         try {
             core.stop()
@@ -417,7 +419,13 @@ class CoreRepository(
         return if (rootSsid.isNullOrBlank()) snapshot else snapshot.copy(ssid = rootSsid)
     }
 
-    private suspend fun handleNetworkSwitch(snapshot: com.mihomo.tproxy.core.NetworkSnapshot) {
+    private suspend fun handleNetworkSwitch(snapshot: com.mihomo.tproxy.core.NetworkSnapshot) = handoffMutex.withLock {
+        val iface = snapshot.interfaceName
+        if (!iface.matches(Regex("[a-zA-Z0-9_.:-]+")) || currentValidUplink() != iface) return@withLock
+        processNetworkSwitch(snapshot)
+    }
+
+    private suspend fun processNetworkSwitch(snapshot: com.mihomo.tproxy.core.NetworkSnapshot) {
         // A new network is a fresh context: let the Wi-Fi policy take over again.
         manualModeOverride = false
         val effectiveSnapshot = enrichSnapshot(snapshot)
@@ -430,28 +438,50 @@ class CoreRepository(
         // Same physical interface (e.g. Wi-Fi AP switch / DHCP renew / brief drop) still
         // invalidates existing TCP/UDP sockets even though interface-name did not change.
         val sameInterfaceChange = interfaceName.isNotBlank() && interfaceName == lastHandledInterface
-        // Only allow targeted QUIC soft-reload when no config write is currently in progress.
-        val lockedForReload = engineMutex.tryLock()
-        val res = try {
-            NetworkRecovery.recover(
-                api = api,
-                transportLabel = transportLabel,
-                interfaceName = interfaceName,
-                forceFlush = sameInterfaceChange,
-                softReloadPath = if (lockedForReload) CoreManager.CONFIG else ""
-            )
-        } finally {
-            if (lockedForReload) engineMutex.unlock()
+        val startedAt = _coreState.value.startedAt
+        val command = "sh ${CoreManager.CTL} claim-handoff $interfaceName"
+        var claim = RootShell.exec(command, 4).out.trim()
+        for (waitMs in listOf(250L, 500L, 1000L)) {
+            if (claim != "busy") break
+            delay(waitMs)
+            if (currentValidUplink() != interfaceName || _coreState.value.startedAt != startedAt) return
+            claim = RootShell.exec(command, 4).out.trim()
         }
-        if (interfaceName.isNotBlank()) lastHandledInterface = interfaceName
+        if (claim == "handled" || claim == "busy") {
+            if (claim == "handled") lastHandledInterface = interfaceName
+            applyNetworkPolicy(effectiveSnapshot)
+            checkOutboundIp()
+            return
+        }
+        val token = claim.toLongOrNull()
+        var completed = false
+        val res = try {
+            val result = engineMutex.withLock {
+                if (currentValidUplink() != interfaceName || _coreState.value.startedAt != startedAt) return
+                NetworkRecovery.recover(
+                    api = api,
+                    transportLabel = transportLabel,
+                    interfaceName = interfaceName,
+                    forceFlush = sameInterfaceChange,
+                    softReloadPath = CoreManager.CONFIG
+                )
+            }
+            if (!result.alreadyHandled && !result.reboundInterface && !recoverUplink(interfaceName, startedAt)) return
+            completed = true
+            result
+        } finally {
+            if (token != null) {
+                val target = if (completed) "root" else ""
+                RootShell.exec("sh ${CoreManager.CTL} finish-handoff $token $target", 4)
+            }
+        }
+        if (currentValidUplink() != interfaceName || _coreState.value.startedAt != startedAt) return
+        lastHandledInterface = interfaceName
         applyNetworkPolicy(effectiveSnapshot)
         refreshProxies()
         refreshConnections()
         // If root-side ctl.sh netwatch already rebound & notified while frozen, avoid duplicates.
         if (res.alreadyHandled) return
-        if (!res.reboundInterface && NetworkRecovery.isPhysicalUplink(interfaceName)) {
-            if (!recoverUplink()) return
-        }
         val msg = when {
             res.probedGroups > 0 -> formatNetworkSwitchBanner(transportLabel, res.elapsedMs) + " · 已恢复"
             else -> "已切换至$transportLabel · 出口已重绑"
@@ -488,7 +518,8 @@ class CoreRepository(
         if (settingsRepo.paused.value != paused) {
             settingsRepo.setPaused(paused)
         }
-        val wasRunning = _coreState.value.coreRunning
+        val previous = _coreState.value
+        val wasRunning = previous.coreRunning
         if (wasRunning && !running && !expectingStop) {
             // The TUN device disappears with the process, but its policy rules do not.
             // Left alone they blackhole every packet, so restore direct networking.
@@ -500,11 +531,6 @@ class CoreRepository(
             !running -> 0L
             _coreState.value.startedAt > 0L -> _coreState.value.startedAt
             else -> core.coreStartEpochMs().takeIf { it > 0L } ?: System.currentTimeMillis()
-        }
-        if (running && !wasRunning) {
-            if (isForeground) startStreams()
-            refreshProxies()
-            refreshConnections()
         }
         if (!running) {
             trafficJob?.cancel(); trafficJob = null
@@ -523,7 +549,11 @@ class CoreRepository(
             )
         }
         if (running) ensureUplinkBound(liveConfig)
-        if (!light && running) {
+        if (previous.useProxyForIp != _coreState.value.useProxyForIp) {
+            checkOutboundIp(delayMs = 250L)
+        }
+        if (running && !wasRunning && isForeground) startStreams()
+        if (running && (!light || !wasRunning)) {
             refreshProxies()
             refreshConnections()
         }
@@ -655,10 +685,15 @@ class CoreRepository(
             val mode = desiredMode()
             applySavedSelectionsTo(api, settingsRepo.activeId.value, mode)
             api.setMode(mode)
-            _coreState.update { it.copy(startedAt = System.currentTimeMillis(), paused = false, mode = mode) }
+            // 先发布运行状态，再探测出口，避免启动时沿用直连 IP 和国旗。
+            _coreState.update {
+                it.copy(coreRunning = true, startedAt = System.currentTimeMillis(), paused = false, mode = mode)
+            }
+            lastIpNodeKey = ""
+            checkOutboundIp(delayMs = 250L, reset = true)
             if (isForeground) startStreams()
             refreshProxies()
-            checkOutboundIp()
+            refreshConnections()
             return true
         }
         return true
@@ -1735,21 +1770,29 @@ class CoreRepository(
         }
     }
 
-    fun checkOutboundIp(delayMs: Long = 0L) {
-        val seq = ipCheckSeq.incrementAndGet()
+    fun checkOutboundIp(delayMs: Long = 0L, reset: Boolean = false) {
+        val (seq, useProxy) = synchronized(ipCheckSeq) {
+            val useProxy = _coreState.value.useProxyForIp
+            _outboundIpState.update { current ->
+                if (reset || current.viaProxy != useProxy) {
+                    OutboundIpState(loading = true, viaProxy = useProxy)
+                } else {
+                    current.copy(loading = true, error = "")
+                }
+            }
+            ipCheckSeq.incrementAndGet() to useProxy
+        }
         scope.launch {
             if (delayMs > 0L) delay(delayMs)
             if (seq != ipCheckSeq.get()) return@launch
-            val st = _coreState.value
-            val useProxy = st.connected && st.mode != "direct"
-            _outboundIpState.update { it.copy(loading = true, error = "", viaProxy = useProxy) }
             val result = if (useProxy) {
                 val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 7890))
                 fetchOutboundIpVia(proxy, viaProxy = true)
             } else {
                 fetchOutboundIpVia(Proxy.NO_PROXY, viaProxy = false)
             }
-            if (seq == ipCheckSeq.get()) {
+            synchronized(ipCheckSeq) {
+                if (seq != ipCheckSeq.get()) return@launch
                 lastIpProbeMs = System.currentTimeMillis()
                 _outboundIpState.value = result
             }

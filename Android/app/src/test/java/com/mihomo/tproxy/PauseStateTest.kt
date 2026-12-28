@@ -2,6 +2,7 @@ package com.mihomo.tproxy
 
 import androidx.test.core.app.ApplicationProvider
 import com.mihomo.tproxy.data.Store
+import com.mihomo.tproxy.model.CoreUiState
 import com.mihomo.tproxy.model.resolvePauseState
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -14,6 +15,20 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [34])
 class PauseStateTest {
+
+    @Test
+    fun outboundIpFollowsStartPauseResumeAndDirectMode() {
+        val stopped = CoreUiState()
+        assertFalse(stopped.useProxyForIp)
+        for (mode in listOf("rule", "global")) {
+            val running = stopped.copy(coreRunning = true, mode = mode, busy = true)
+            assertTrue(running.useProxyForIp)
+            val paused = running.copy(paused = true)
+            assertFalse(paused.useProxyForIp)
+            assertTrue(paused.copy(paused = false).useProxyForIp)
+            assertFalse(running.copy(mode = "direct").useProxyForIp)
+        }
+    }
 
     @Test
     fun globalDirectIsNotMisclassifiedAsPaused() {
