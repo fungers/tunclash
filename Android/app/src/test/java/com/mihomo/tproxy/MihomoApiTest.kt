@@ -24,6 +24,21 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 
 class MihomoApiTest {
+    @Test
+    fun cleanupOnlyTargetsIdentifiableProxyConnectionsOfSelectedGroup() {
+        val entries = org.json.JSONArray("""[
+            {"id":"one","chains":["node","A"]},
+            {"id":"one","chains":["node","A"]},
+            {"id":"two","chains":["node","A","parent"]},
+            {"id":"other","chains":["node","AA"]},
+            {"id":"direct","chains":["DIRECT","A"]},
+            {"id":"unknown","chains":[null,"A"]},
+            {"id":null,"chains":["node","A"]},
+            {"id":"short","chains":["A"]}, {}
+        ]""")
+        assertEquals(setOf("one", "two"), MihomoApi.affectedProxyIds(entries, setOf("A")))
+    }
+
 
     private lateinit var server: ServerSocket
     private lateinit var api: MihomoApi

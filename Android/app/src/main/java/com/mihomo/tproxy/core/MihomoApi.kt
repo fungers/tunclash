@@ -106,6 +106,12 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
 
     fun connections(): JSONObject? = get("/connections", 6000)
 
+    /** 只记录切换前经过目标策略组的代理连接。读取失败时保留已有连接。 */
+    fun proxyConnectionIds(groups: Set<String>): Set<String> {
+        val entries = get("/connections", 700)?.optJSONArray("connections") ?: return emptySet()
+        return affectedProxyIds(entries, groups)
+    }
+
     /** Closes a single active connection by ID. */
     fun closeConnection(id: String): Boolean = request("DELETE", "/connections/" + enc(id), null, 4000)
 
@@ -227,6 +233,23 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
     private fun enc(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
     companion object {
+        internal fun affectedProxyIds(entries: org.json.JSONArray, groups: Set<String>): Set<String> = buildSet {
+            for (index in 0 until entries.length()) {
+                val entry = entries.optJSONObject(index) ?: continue
+                val id = entry.opt("id") as? String ?: continue
+                val chain = entry.optJSONArray("chains") ?: continue
+                if (id.isBlank() || chain.length() < 2) continue
+                var affected = false
+                var direct = false
+                for (i in 0 until chain.length()) {
+                    val hop = chain.opt(i) as? String ?: ""
+                    if (hop.isBlank() || hop.equals("DIRECT", true)) direct = true
+                    if (hop in groups) affected = true
+                }
+                if (affected && !direct) add(id)
+            }
+        }
+
         /** 204 endpoint used for latency/health probes (also the group test default in mihomo). */
         const val DELAY_TEST_URL = "http://www.gstatic.com/generate_204"
     }

@@ -184,6 +184,9 @@ class CoreRepository(
 
     private val ipCheckSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val outboundIpCache = ConcurrentHashMap<String, CachedOutboundIp>()
+    private val pendingSelections = ConcurrentHashMap<String, Long>()
+    private val connectionCleanupSlots = Semaphore(4)
+    private val updateMutex = Mutex()
     private val selectionSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val profileSwitchSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -1361,6 +1364,7 @@ class CoreRepository(
         checkOutboundIp()
     }
 
+    @Synchronized
     fun selectNode(group: String, node: String) {
         val groups = _proxiesState.value.groups
         val clickedGroup = groups.firstOrNull { it.name == group }
@@ -1379,6 +1383,8 @@ class CoreRepository(
         }
 
         val seq = selectionSeq.incrementAndGet()
+        pendingSelections[targetGroup] = seq
+        val profileSeq = profileSwitchSeq.get()
         val activeId = settingsRepo.activeId.value
         val isGlobalMode = _coreState.value.mode == "global"
         val globalGroup = groups.firstOrNull { it.name == "GLOBAL" }
@@ -1404,28 +1410,57 @@ class CoreRepository(
             })
         }
 
+        fun current() = pendingSelections[targetGroup] == seq && profileSwitchSeq.get() == profileSeq &&
+            settingsRepo.activeId.value == activeId
+
         scope.launch {
-            val liveRunning = _coreState.value.coreRunning || api.version() != null
-            if (!liveRunning) {
-                emitMessage("已选择: $targetNode（开启代理后生效）")
-                return@launch
+            try {
+                // 先合并同一组的连续点击，再串行修改内核；不同策略组各自保留选择。
+                delay(100)
+                if (!current()) return@launch
+                val affected = setOfNotNull(targetGroup, globalTarget?.let { "GLOBAL" })
+                val oldIds = if (_coreState.value.coreRunning) api.proxyConnectionIds(affected) else emptySet()
+                val ok = engineMutex.withLock {
+                    if (!current()) return@launch
+                    if (!_coreState.value.coreRunning && api.version() == null) {
+                        emitMessage("已选择：$targetNode（开启代理后生效）")
+                        return@launch
+                    }
+                    val selected = api.select(targetGroup, targetNode)
+                    if (selected && globalTarget != null && seq == selectionSeq.get()) {
+                        api.select("GLOBAL", globalTarget)
+                    } else selected
+                }
+                if (!current()) return@launch
+                if (ok) closeOldProxyConnections(oldIds)
+                if (seq != selectionSeq.get()) return@launch
+                lastIpNodeKey = ""
+                checkOutboundIp(delayMs = 40L, reset = true)
+                delay(60)
+                if (!current()) return@launch
+                refreshProxies(expectedSelectionSeq = seq, expectedProfileSeq = profileSeq)
+                if (!current()) return@launch
+                if (!ok) {
+                    // 请求失败时，以控制器回读结果修正下次启动使用的选择。
+                    for (item in _proxiesState.value.groups) {
+                        if (item.name in affected) settingsRepo.saveSelection(activeId, item.name, item.now)
+                    }
+                }
+                emitMessage(if (ok) "已切换：$targetNode" else "切换失败：$targetNode")
+            } finally {
+                pendingSelections.remove(targetGroup, seq)
             }
-            val ok = api.select(targetGroup, targetNode)
-            if (globalTarget != null) {
-                api.select("GLOBAL", globalTarget)
+        }
+    }
+
+    private fun closeOldProxyConnections(ids: Set<String>) {
+        if (ids.isEmpty()) return
+        scope.launch {
+            ids.chunked(4).forEach { batch ->
+                batch.map { id ->
+                    async { connectionCleanupSlots.withPermit { api.closeConnection(id) } }
+                }.awaitAll()
             }
-            if (ok) {
-                // Close all existing TCP/UDP(QUIC) sessions immediately so browsers and apps
-                // switch to the newly selected node right away instead of sticking to the old
-                // node until keep-alive/QUIC timeouts expire.
-                api.closeAllConnections()
-            }
-            if (seq != selectionSeq.get()) return@launch
-            lastIpNodeKey = ""
-            checkOutboundIp(delayMs = 40L, reset = true)
-            delay(60)
-            refreshProxies(expectedSelectionSeq = seq)
-            emitMessage(if (ok) "已切换: $targetNode" else "切换失败: $targetNode")
         }
     }
 
@@ -1589,6 +1624,7 @@ class CoreRepository(
             return@coroutineScope
         }
         if (_proxiesState.value.groups.isEmpty()) refreshProxies()
+        val selectionAtStart = selectionSeq.get()
         val initialTargets = leafNodesOf(groupName)
         _speedTestState.value = SpeedTestState(running = true, groupName = groupName, total = initialTargets.size)
         val probePair = ensureSpeedTestApi()
@@ -1698,10 +1734,17 @@ class CoreRepository(
             return@coroutineScope
         }
         if (autoSelectBest) {
-            val selected = selectBestInGroup(groupName, best.key, liveCore = !isProbe)
+            val oldIds = if (isProbe) emptySet() else api.proxyConnectionIds(setOf(groupName))
+            val selected = engineMutex.withLock {
+                if (selectionSeq.get() != selectionAtStart || pendingSelections.isNotEmpty()) {
+                    emitMessage("测速完成，已保留手动选择的节点")
+                    return@coroutineScope
+                }
+                selectBestInGroup(groupName, best.key, !isProbe, selectionAtStart)
+            }
             if (selected) {
                 if (!isProbe) {
-                    api.closeAllConnections()
+                    closeOldProxyConnections(oldIds)
                     lastIpNodeKey = ""
                     delay(120)
                     refreshProxies()
@@ -1719,16 +1762,20 @@ class CoreRepository(
     }
 
     /** Selects [leafNode] directly in [groupName] or via its containing child group when nested. */
-    private fun selectBestInGroup(groupName: String, leafNode: String, liveCore: Boolean): Boolean {
+    private fun selectBestInGroup(groupName: String, leafNode: String, liveCore: Boolean, expectedSeq: Long): Boolean {
         val activeId = settingsRepo.activeId.value
         val groups = _proxiesState.value.groups.associateBy { it.name }
         val group = groups[groupName]
         fun applyPair(g: String, n: String): Boolean {
-            settingsRepo.saveSelection(activeId, g, n)
-            _proxiesState.update { st ->
-                st.copy(groups = st.groups.map { item -> if (item.name == g) item.copy(now = n) else item })
+            if (selectionSeq.get() != expectedSeq || (liveCore && !api.select(g, n))) return false
+            synchronized(this@CoreRepository) {
+                if (selectionSeq.get() != expectedSeq) return false
+                settingsRepo.saveSelection(activeId, g, n)
+                _proxiesState.update { st ->
+                    st.copy(groups = st.groups.map { item -> if (item.name == g) item.copy(now = n) else item })
+                }
             }
-            return if (liveCore) api.select(g, n) else true
+            return true
         }
         if (group == null) return applyPair(groupName, leafNode)
         if (leafNode in group.nodes) {
@@ -1964,7 +2011,9 @@ class CoreRepository(
         val version = release.coreUpdateVersion
         if (url.isBlank() || version.isBlank() || release.coreUpdateSha256.isBlank()) return
         scope.launch {
-            engineMutex.withLock {
+            if (!updateMutex.tryLock()) return@launch
+            try {
+                if (_updateState.value.coreUpdateVersion != version) return@launch
                 _updateState.update { it.copy(updatingCore = true, coreUpdateProgress = 0) }
                 val gzFile = core.createUpdateStagingFile()
                 try {
@@ -1978,43 +2027,66 @@ class CoreRepository(
                     )
                     if (!downloaded) {
                         emitMessage("内核下载或校验失败，已保留原内核，请稍后重试")
-                        return@withLock
+                        return@launch
                     }
-                    emitMessage("正在安装 $version")
-                    if (!core.installBinaryGzFile(gzFile, version)) {
-                        emitMessage("安装失败（校验或写入内核失败）")
-                        return@withLock
-                    }
-                    expectingStop = true
-                    val stopped = try { stopEngineAndWait() } finally { expectingStop = false }
-                    if (!stopped) {
-                        core.restoreBackup()
-                        emitMessage("旧内核未能停止，已恢复原内核；本次更新未生效")
-                        return@withLock
-                    }
-                    val expected = version.removePrefix("v")
-                    if (startEngineLocked(upgradeBundle = false) && core.binaryVersion() == expected) {
-                        core.clearBackup()
-                        _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "", coreUpdateSize = 0L, coreUpdateSha256 = "") }
-                        emitMessage("内核已更新到 $version")
-                    } else if (core.restoreBackup()) {
-                        emitMessage("新内核启动失败，正在回滚…")
-                        expectingStop = true
-                        val rollbackStopped = try { stopEngineAndWait() } finally { expectingStop = false }
-                        if (rollbackStopped && startEngineLocked(upgradeBundle = false)) {
-                            emitMessage("已回滚到上一个可用内核")
-                        } else {
-                            emitMessage("回滚后仍启动失败，请在设置里重新安装内核")
+                    // 仅安装和回滚需要独占内核。下载期间用户可以随时启停代理。
+                    engineMutex.withLock {
+                        if (_updateState.value.coreUpdateSha256 != release.coreUpdateSha256) return@withLock
+                        val wasRunning = api.version() != null || core.status()
+                        if (wasRunning && settingsRepo.paused.value) {
+                            emitMessage("代理已暂停，请恢复或关闭代理后再更新内核")
+                            return@withLock
                         }
-                    } else {
-                        emitMessage("新内核启动失败且没有可回滚版本，请查看日志")
+                        if (!wasRunning) cancelOfflineProbeLocked()
+                        emitMessage("正在安装 $version")
+                        if (!core.installBinaryGzFile(gzFile, version)) {
+                            emitMessage("安装失败（校验或写入内核失败）")
+                            return@withLock
+                        }
+                        if (!wasRunning) {
+                            _coreState.update { it.copy(version = version.removePrefix("v")) }
+                            finishCoreUpdate(version)
+                            return@withLock
+                        }
+                        expectingStop = true
+                        val stopped = try { stopEngineAndWait() } finally { expectingStop = false }
+                        if (!stopped) {
+                            core.restoreBackup()
+                            emitMessage("旧内核未能停止，已恢复原内核；本次更新未生效")
+                            return@withLock
+                        }
+                        val expected = version.removePrefix("v")
+                        if (startEngineLocked(upgradeBundle = false) && core.binaryVersion() == expected) {
+                            core.clearBackup()
+                            finishCoreUpdate(version)
+                        } else if (core.restoreBackup()) {
+                            emitMessage("新内核启动失败，正在回滚…")
+                            expectingStop = true
+                            val rollbackStopped = try { stopEngineAndWait() } finally { expectingStop = false }
+                            if (rollbackStopped && startEngineLocked(upgradeBundle = false)) {
+                                emitMessage("已回滚到上一个可用内核")
+                            } else {
+                                emitMessage("回滚后仍启动失败，请在设置里重新安装内核")
+                            }
+                        } else {
+                            emitMessage("新内核启动失败且没有可回滚版本，请查看日志")
+                        }
                     }
                 } finally {
                     gzFile.delete()
-                    _updateState.update { it.copy(updatingCore = false) }
                 }
+            } finally {
+                _updateState.update { it.copy(updatingCore = false) }
+                updateMutex.unlock()
             }
         }
+    }
+
+    private fun finishCoreUpdate(version: String) {
+        _updateState.update {
+            it.copy(coreUpdateVersion = "", coreUpdateUrl = "", coreUpdateSize = 0L, coreUpdateSha256 = "")
+        }
+        emitMessage("内核已更新到 $version")
     }
 
     fun checkAppUpdate() {
