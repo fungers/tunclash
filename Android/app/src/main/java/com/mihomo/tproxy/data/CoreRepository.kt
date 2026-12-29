@@ -1927,15 +1927,22 @@ class CoreRepository(
             emitMessage("正在检查更新…")
             val rel = CoreUpdater.check(running)
             if (rel == null) {
-                emitMessage("检查失败：无法访问 GitHub（可先开启代理再试）")
+                emitMessage("未能获取完整的内核版本和校验信息，请稍后重试")
                 return@launch
             }
             val current = core.binaryVersion() ?: core.installedVersion().ifBlank { core.bundledVersion() }
             if (CoreUpdater.isNewer(rel.version, current)) {
-                _updateState.update { it.copy(coreUpdateVersion = rel.version, coreUpdateUrl = rel.url, coreUpdateSize = rel.size) }
+                _updateState.update {
+                    it.copy(
+                        coreUpdateVersion = rel.version,
+                        coreUpdateUrl = rel.url,
+                        coreUpdateSize = rel.size,
+                        coreUpdateSha256 = rel.sha256
+                    )
+                }
                 emitMessage("发现新内核 ${rel.version}")
             } else {
-                _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "") }
+                _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "", coreUpdateSize = 0L, coreUpdateSha256 = "") }
                 emitMessage("已是最新版本 $current")
             }
         }
@@ -1951,9 +1958,11 @@ class CoreRepository(
     }
 
     fun updateCore() {
-        val url = _updateState.value.coreUpdateUrl
-        val version = _updateState.value.coreUpdateVersion
-        if (url.isBlank() || version.isBlank()) return
+        // 从同一次检查中读取版本、地址、长度和摘要，避免并发检查时混用。
+        val release = _updateState.value
+        val url = release.coreUpdateUrl
+        val version = release.coreUpdateVersion
+        if (url.isBlank() || version.isBlank() || release.coreUpdateSha256.isBlank()) return
         scope.launch {
             engineMutex.withLock {
                 _updateState.update { it.copy(updatingCore = true, coreUpdateProgress = 0) }
@@ -1963,11 +1972,12 @@ class CoreRepository(
                         url = url,
                         dest = gzFile,
                         useProxy = _coreState.value.coreRunning,
-                        expectedSize = _updateState.value.coreUpdateSize,
+                        expectedSize = release.coreUpdateSize,
+                        expectedSha256 = release.coreUpdateSha256,
                         onProgress = { p -> _updateState.update { it.copy(coreUpdateProgress = p) } }
                     )
                     if (!downloaded) {
-                        emitMessage("下载失败，请检查网络或先开启代理")
+                        emitMessage("内核下载或校验失败，已保留原内核，请稍后重试")
                         return@withLock
                     }
                     emitMessage("正在安装 $version")
@@ -1985,7 +1995,7 @@ class CoreRepository(
                     val expected = version.removePrefix("v")
                     if (startEngineLocked(upgradeBundle = false) && core.binaryVersion() == expected) {
                         core.clearBackup()
-                        _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "", coreUpdateSize = 0L) }
+                        _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "", coreUpdateSize = 0L, coreUpdateSha256 = "") }
                         emitMessage("内核已更新到 $version")
                     } else if (core.restoreBackup()) {
                         emitMessage("新内核启动失败，正在回滚…")

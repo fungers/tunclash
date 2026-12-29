@@ -1,5 +1,6 @@
 package com.mihomo.tproxy.data
 
+import java.io.ByteArrayOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.SecureRandom
@@ -20,6 +21,7 @@ data class SubResult(
 )
 
 object SubFetcher {
+    private const val MAX_RESPONSE_BYTES = 24 * 1024 * 1024
 
     private const val UA = "clash-verge/v2.0.3"
 
@@ -36,11 +38,27 @@ object SubFetcher {
 
     private val insecureHostnameVerifier = HostnameVerifier { _, _ -> true }
 
-    fun fetch(url: String, timeoutMs: Int = 20000, insecure: Boolean = false): SubResult {
-        var current = url.trim()
+    private fun httpUrl(base: URL?, address: String): URL {
+        val value = address.trim()
+        val errorMessage = if (base == null) "请使用 HTTP 或 HTTPS 订阅地址" else "重定向协议或地址无效"
+        require(value.isNotEmpty() && value.none { it.isISOControl() }) { errorMessage }
+        val target = runCatching { URL(base, value) }.getOrNull()
+        require(target != null && target.protocol in setOf("http", "https") &&
+            target.host.isNotBlank() && target.host.none { it.isWhitespace() }) { errorMessage }
+        return target
+    }
+
+    fun fetch(
+        url: String,
+        timeoutMs: Int = 20000,
+        insecure: Boolean = false,
+        maxBytes: Int = MAX_RESPONSE_BYTES
+    ): SubResult {
+        require(maxBytes in 1..MAX_RESPONSE_BYTES)
+        var current = httpUrl(null, url)
         var redirects = 0
         while (redirects < 6) {
-            val c = (URL(current).openConnection() as HttpURLConnection).apply {
+            val c = (current.openConnection() as HttpURLConnection).apply {
                 connectTimeout = timeoutMs
                 readTimeout = timeoutMs
                 instanceFollowRedirects = false
@@ -55,8 +73,7 @@ object SubFetcher {
                 val code = c.responseCode
                 if (code in 300..399) {
                     val loc = c.getHeaderField("Location") ?: error("重定向地址缺失")
-                    c.disconnect()
-                    current = if (loc.startsWith("http")) loc else URL(URL(current), loc).toString()
+                    current = httpUrl(current, loc)
                     redirects++
                     continue
                 }
@@ -66,7 +83,22 @@ object SubFetcher {
                     Regex("""filename\*?=(?:UTF-8''|")?([^";]+)""").find(cd)?.groupValues?.get(1)
                 } ?: ""
                 val title = runCatching { java.net.URLDecoder.decode(rawTitle, "UTF-8") }.getOrDefault(rawTitle)
-                val text = c.inputStream.bufferedReader().use { it.readText() }
+                // 同时检查响应头和实际读取量，覆盖分块传输及透明解压。
+                val tooLarge = "订阅内容超过大小限制（24 MiB），已停止下载"
+                val declaredSize = c.contentLengthLong
+                require(declaredSize <= maxBytes) { tooLarge }
+                val text = c.inputStream.use { input ->
+                    val out = ByteArrayOutputStream(if (declaredSize > 0) declaredSize.toInt() else 16 * 1024)
+                    val buffer = ByteArray(16 * 1024)
+                    while (true) {
+                        val count = input.read(buffer)
+                        if (count < 0) break
+                        require(out.size() + count <= maxBytes) { tooLarge }
+                        out.write(buffer, 0, count)
+                    }
+                    check(declaredSize < 0 || out.size().toLong() == declaredSize) { "订阅下载不完整，请重试" }
+                    out.toString("UTF-8")
+                }
                 var up = 0L; var down = 0L; var total = 0L; var expire = 0L
                 info.split(";").forEach { kv ->
                     val k = kv.substringBefore("=").trim().lowercase()

@@ -8,11 +8,12 @@ import java.net.HttpURLConnection
 import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.URL
+import java.security.MessageDigest
 
 /** Checks GitHub releases for a newer mihomo core and downloads it. */
 object CoreUpdater {
 
-    data class Release(val version: String, val url: String, val size: Long)
+    data class Release(val version: String, val url: String, val size: Long, val sha256: String)
 
     private fun open(url: String, useProxy: Boolean, timeout: Int): HttpURLConnection {
         val u = URL(url)
@@ -98,7 +99,9 @@ object CoreUpdater {
                 val a = assets.optJSONObject(i) ?: continue
                 val name = a.optString("name")
                 if (name.startsWith("mihomo-android-arm64-v8-") && name.endsWith(".gz")) {
-                    return Release(tag, a.optString("browser_download_url"), a.optLong("size", 0))
+                    val sha256 = a.optString("digest").substringAfter("sha256:", "").trim()
+                    if (!sha256.matches(Regex("[0-9a-fA-F]{64}"))) continue
+                    return Release(tag, a.optString("browser_download_url"), a.optLong("size", 0), sha256)
                 }
             }
         }
@@ -110,10 +113,11 @@ object CoreUpdater {
         url: String,
         useProxy: Boolean,
         expectedSize: Long = 0L,
+        expectedSha256: String = "",
         onProgress: (Int) -> Unit
     ): ByteArray? {
         val out = ByteArrayOutputStream()
-        val ok = downloadInto(url, useProxy, expectedSize, onProgress) {
+        val ok = downloadInto(url, useProxy, expectedSize, expectedSha256, onProgress) {
             out.reset()
             out
         }
@@ -126,10 +130,11 @@ object CoreUpdater {
         dest: File,
         useProxy: Boolean,
         expectedSize: Long = 0L,
+        expectedSha256: String = "",
         onProgress: (Int) -> Unit
     ): Boolean {
         dest.parentFile?.mkdirs()
-        val ok = downloadInto(url, useProxy, expectedSize, onProgress) {
+        val ok = downloadInto(url, useProxy, expectedSize, expectedSha256, onProgress) {
             dest.delete()
             dest.outputStream()
         }
@@ -141,10 +146,13 @@ object CoreUpdater {
         url: String,
         useProxy: Boolean,
         expectedSize: Long,
+        expectedSha256: String,
         onProgress: (Int) -> Unit,
         openTarget: () -> OutputStream
     ): Boolean {
-        val candidates = listOf(url, "https://gh-proxy.com/" + url)
+        val candidates = if (url.startsWith("https://github.com/")) {
+            listOf(url, "https://gh-proxy.com/$url")
+        } else listOf(url)
         for (candidate in candidates) {
             val ok = runCatching {
                 val c = open(candidate, useProxy, 20000)
@@ -155,6 +163,7 @@ object CoreUpdater {
                     if (total == 0L || (expectedSize > 0L && total >= 0L && total != expectedSize)) {
                         return@runCatching false
                     }
+                    val digest = if (expectedSha256.isEmpty()) null else MessageDigest.getInstance("SHA-256")
                     openTarget().use { out ->
                         c.inputStream.use { input ->
                             val buf = ByteArray(64 * 1024)
@@ -168,6 +177,7 @@ object CoreUpdater {
                                     (expectedSize > 0L && sum > expectedSize)) {
                                     throw java.io.IOException("响应字节数超过声明大小")
                                 }
+                                digest?.update(buf, 0, read)
                                 out.write(buf, 0, read)
                                 if (total > 0L) onProgress((sum * 100 / total).toInt().coerceIn(0, 100))
                             }
@@ -177,7 +187,9 @@ object CoreUpdater {
                             }
                         }
                     }
-                    true
+                    if (digest == null) return@runCatching true
+                    val actual = digest.digest().joinToString("") { "%02x".format(it) }
+                    actual.equals(expectedSha256, ignoreCase = true)
                 } finally { c.disconnect() }
             }.getOrDefault(false)
             if (ok) return true

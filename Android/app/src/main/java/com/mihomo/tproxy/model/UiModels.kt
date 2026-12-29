@@ -181,6 +181,7 @@ data class UpdateUiState(
     val appUpdateError: String = "",
     val coreUpdateVersion: String = "",
     val coreUpdateUrl: String = "",
+    val coreUpdateSha256: String = "",
     val coreUpdateSize: Long = 0L,
     val updatingCore: Boolean = false,
     val coreUpdateProgress: Int = 0
