@@ -8,6 +8,7 @@ import android.graphics.Shader
 import android.os.Build
 import android.view.HapticFeedbackConstants
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -21,6 +22,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -256,6 +258,26 @@ half4 main(float2 fragCoord) {
 }
 """
 
+private fun isFlagCode(code: String): Boolean =
+    code in VECTOR_FLAG_CODES || isTwoLetterIso(code)
+
+private fun DrawScope.drawGlobeGlyph(color: Color, radius: Float, center: Offset) {
+    val stroke = Stroke(width = (radius * 0.16f).coerceAtLeast(1.5f))
+    drawCircle(color = color, radius = radius, center = center, style = stroke)
+    drawLine(
+        color = color,
+        start = Offset(center.x - radius, center.y),
+        end = Offset(center.x + radius, center.y),
+        strokeWidth = stroke.width
+    )
+    drawOval(
+        color = color,
+        topLeft = Offset(center.x - radius * 0.48f, center.y - radius),
+        size = Size(radius * 0.96f, radius * 2f),
+        style = stroke
+    )
+}
+
 /**
  * Renders any flag code into a full-bleed square Bitmap (unmasked so the 3D sphere never samples
  * transparent rim pixels).
@@ -292,19 +314,24 @@ private fun renderFlagBitmap(
                 val fm = p.fontMetrics
                 val baseline = side * 0.5f - (fm.ascent + fm.descent) * 0.5f
                 native.drawText(isoToFlagEmoji(norm), side * 0.5f, baseline, p)
-            } else {
+            } else if (norm in setOf("AUTO", "FB", "LB", "DIR")) {
                 p.textSize = side * 0.36f
                 p.isFakeBoldText = true
                 val label = when (norm) {
                     "AUTO" -> "AU"
                     "FB" -> "FB"
                     "LB" -> "LB"
-                    "DIR" -> "DI"
-                    else -> "IP"
+                    else -> "DI"
                 }
                 val fm = p.fontMetrics
                 val baseline = side * 0.5f - (fm.ascent + fm.descent) * 0.5f
                 native.drawText(label, side * 0.5f, baseline, p)
+            } else {
+                drawGlobeGlyph(
+                    color = fallbackFg,
+                    radius = side * 0.24f,
+                    center = Offset(side * 0.5f, side * 0.5f)
+                )
             }
         }
     }
@@ -403,19 +430,16 @@ private fun DrawScope.drawFlagGlobeTransition(
     native.scale(sx, sy)
     native.translate(-radius, -radius)
     val dest = android.graphics.RectF(0f, 0f, side, side)
-    if (normalizeFlagCode(activeCode) in VECTOR_FLAG_CODES || isTwoLetterIso(normalizeFlagCode(activeCode))) {
+    if (isFlagCode(normalizeFlagCode(activeCode))) {
         native.drawBitmap(activeBitmap, null, dest, null)
     } else {
         val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = fallbackBg.toArgb() }
         native.drawRect(dest, bgPaint)
-        val txtPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-            color = fallbackFg.toArgb()
-            textAlign = Paint.Align.CENTER
-            textSize = side * 0.36f
-            isFakeBoldText = true
-        }
-        val fm = txtPaint.fontMetrics
-        native.drawText(activeCode.take(2), side * 0.5f, side * 0.5f - (fm.ascent + fm.descent) * 0.5f, txtPaint)
+        drawGlobeGlyph(
+            color = fallbackFg,
+            radius = side * 0.24f,
+            center = Offset(side * 0.5f, side * 0.5f)
+        )
     }
     native.restore()
 
@@ -437,9 +461,13 @@ private fun DrawScope.drawFlagGlobeTransition(
 }
 
 /**
- * FlClash-style circular country flag badge with 3D spinning globe transition (AGSL shader on
- * Android 13+, smooth Canvas flip fallback on older devices) and an outer activity ring when
- * probing/loading.
+ * FlClash-style circular country flag badge matching `_CountryBadge` in `current_outbound_exit.dart`:
+ * - Initial awaiting load (no flag yet): calm breathing [FlClashSkeletonPill] circle.
+ * - Refreshing with a known flag: crisp flag + outer hollow [FlClashActivityIndicator] arc ring
+ *   positioned outside the rim so it never obscures the flag.
+ * - Switching between real country flags: 3D spinning globe transition (AGSL on Android 13+,
+ *   smooth Canvas flip fallback on older devices).
+ * - Unknown / failed state: clean circular inset disc with a muted globe icon.
  */
 @Composable
 fun FlClashFlagGlobeBadge(
@@ -447,6 +475,7 @@ fun FlClashFlagGlobeBadge(
     modifier: Modifier = Modifier,
     size: Dp = 48.dp,
     loading: Boolean = false,
+    failed: Boolean = false,
     active: Boolean = true,
     onClick: (() -> Unit)? = null
 ) {
@@ -456,9 +485,10 @@ fun FlClashFlagGlobeBadge(
     val density = LocalDensity.current
     val view = LocalView.current
     val norm = normalizeFlagCode(code)
+    val hasFlag = isFlagCode(norm)
     val texPx = remember(size, density) { with(density) { (size.toPx() * 2f).toInt().coerceIn(64, 192) } }
 
-    var shownCode by remember { mutableStateOf(norm) }
+    var shownCode by remember { mutableStateOf<String?>(norm.takeIf { isFlagCode(it) }) }
     var animFrom by remember { mutableStateOf<String?>(null) }
     var animTo by remember { mutableStateOf<String?>(null) }
     var pendingCode by remember { mutableStateOf<String?>(null) }
@@ -466,17 +496,33 @@ fun FlClashFlagGlobeBadge(
 
     val isFlipping = animFrom != null && animTo != null
 
-    LaunchedEffect(norm) {
-        if (norm == shownCode && !isFlipping) {
+    LaunchedEffect(norm, loading, failed) {
+        if (hasFlag) {
+            val current = shownCode
+            when {
+                current == null && !isFlipping -> {
+                    // First real flag appears crisply instead of flipping out of a gray placeholder.
+                    shownCode = norm
+                    pendingCode = null
+                }
+                current == norm && !isFlipping -> {
+                    pendingCode = null
+                }
+                isFlipping -> {
+                    pendingCode = norm
+                }
+                else -> {
+                    animFrom = current
+                    animTo = norm
+                }
+            }
+        } else if (!loading && failed && !isFlipping) {
+            shownCode = null
             pendingCode = null
-            return@LaunchedEffect
+        } else if (!loading && !isFlipping && shownCode != null && norm in setOf("AUTO", "FB", "LB", "DIR")) {
+            shownCode = norm
+            pendingCode = null
         }
-        if (isFlipping) {
-            pendingCode = norm
-            return@LaunchedEffect
-        }
-        animFrom = shownCode
-        animTo = norm
     }
 
     LaunchedEffect(animFrom, animTo) {
@@ -492,14 +538,14 @@ fun FlClashFlagGlobeBadge(
         if (next != null && next != to) {
             animFrom = to
             animTo = next
-        } else if (from != to && norm != to) {
+        } else if (from != to && hasFlag && norm != to) {
             animFrom = to
             animTo = norm
         }
     }
 
     val fallbackBg = fl.inset
-    val fallbackFg = if (active) cs.onSurface else cs.onSurfaceVariant
+    val fallbackFg = if (failed) cs.error.copy(alpha = 0.85f) else if (active) cs.onSurface else cs.onSurfaceVariant
     val shadowPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
     val shaderPaint = remember { Paint(Paint.ANTI_ALIAS_FLAG) }
 
@@ -510,8 +556,12 @@ fun FlClashFlagGlobeBadge(
         animTo?.let { renderFlagBitmap(it, texPx, fallbackBg, fallbackFg) }
     }
 
+    val showSkeleton = loading && shownCode == null && !isFlipping
+    val showOrbitRing = loading && !showSkeleton
+
     val interaction = remember { MutableInteractionSource() }
-    val ringSize = size + 10.dp
+    // Matches FlClash: 2dp clearance outside flag + 3dp arc thickness, mapped through 24/20 liveArea.
+    val ringSize = ((size / 2f) + 2.dp + 3.dp) * 2f * (24f / 20f)
 
     Box(
         modifier = modifier
@@ -539,45 +589,73 @@ fun FlClashFlagGlobeBadge(
             ),
         contentAlignment = Alignment.Center
     ) {
-        if (isFlipping && fromBmp != null && toBmp != null) {
-            Canvas(modifier = Modifier.fillMaxSize()) {
-                drawFlagGlobeTransition(
-                    fromCode = animFrom!!,
-                    toCode = animTo!!,
-                    fromBitmap = fromBmp,
-                    toBitmap = toBmp,
-                    progress = swap.value,
-                    isDark = isDark,
-                    densityPx = density.density,
-                    shadowPaint = shadowPaint,
-                    fallbackPaint = shaderPaint,
-                    fallbackBg = fallbackBg,
-                    fallbackFg = fallbackFg
-                )
+        when {
+            isFlipping && fromBmp != null && toBmp != null -> {
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    drawFlagGlobeTransition(
+                        fromCode = animFrom!!,
+                        toCode = animTo!!,
+                        fromBitmap = fromBmp,
+                        toBitmap = toBmp,
+                        progress = swap.value,
+                        isDark = isDark,
+                        densityPx = density.density,
+                        shadowPaint = shadowPaint,
+                        fallbackPaint = shaderPaint,
+                        fallbackBg = fallbackBg,
+                        fallbackFg = fallbackFg
+                    )
+                }
             }
-        } else {
-            // Static crisp circular flag with MARK shadow
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .flClashShadow(cornerRadius = size / 2f, style = FlClashShadowStyle.MARK, isDark = isDark)
-                    .clip(CircleShape),
-                contentAlignment = Alignment.Center
-            ) {
-                StaticFlagContent(
-                    code = shownCode,
-                    selected = active,
-                    fallbackBg = fallbackBg,
-                    fallbackFg = fallbackFg
-                )
+            showSkeleton -> {
+                FlClashSkeletonPill(width = size, height = size)
+            }
+            shownCode != null -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .flClashShadow(cornerRadius = size / 2f, style = FlClashShadowStyle.MARK, isDark = isDark)
+                        .clip(CircleShape),
+                    contentAlignment = Alignment.Center
+                ) {
+                    StaticFlagContent(
+                        code = shownCode!!,
+                        selected = active,
+                        fallbackBg = fallbackBg,
+                        fallbackFg = fallbackFg
+                    )
+                }
+            }
+            else -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .flClashShadow(cornerRadius = size / 2f, style = FlClashShadowStyle.MARK, isDark = isDark)
+                        .clip(CircleShape)
+                        .background(fallbackBg),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Public,
+                        contentDescription = null,
+                        tint = fallbackFg,
+                        modifier = Modifier.size(size * 0.44f)
+                    )
+                }
             }
         }
 
-        // Loading orbit ring around the circular flag (matches FlClash ActivityIndicator)
-        if (loading) {
-            ExpressiveLoadingIndicator(
-                modifier = Modifier.size(ringSize),
-                color = cs.primary.copy(alpha = 0.72f)
+        // Outer hollow activity arc ring positioned outside the flag rim (matches FlClash ActivityIndicator).
+        AnimatedVisibility(
+            visible = showOrbitRing,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(180))
+        ) {
+            FlClashActivityIndicator(
+                modifier = Modifier.requiredSize(ringSize),
+                size = ringSize,
+                color = cs.primary,
+                strokeWidth = 2.8.dp
             )
         }
     }

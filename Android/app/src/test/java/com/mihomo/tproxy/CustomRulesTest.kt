@@ -18,13 +18,13 @@ class CustomRulesTest {
     }
 
     @Test
-    fun mergedConfigIncludesTopAndBottomRulesInOrder() {
+    fun composedConfigIncludesTopAndBottomRulesInOrder() {
         val settings = ProxySettings(
             customRulesTop = "DOMAIN-SUFFIX,top.example,DIRECT",
             customRulesBottom = "DOMAIN-SUFFIX,bottom.example,DIRECT"
         )
         val node = "proxies:\n  - {name: 'HK 01', type: ss, server: 127.0.0.1, port: 8388, cipher: aes-256-gcm, password: test}"
-        val output = ConfigComposer.merge(listOf(node), settings)
+        val output = ConfigComposer.compose(node, settings)
         assertTrue(output.indexOf("top.example") < output.indexOf("GEOSITE,openai"))
         assertTrue(output.indexOf("DOMAIN-SUFFIX,top.example") < output.indexOf("DOMAIN-SUFFIX,bottom.example"))
         assertTrue(output.indexOf("GEOSITE,geolocation-!cn") < output.indexOf("DOMAIN-SUFFIX,bottom.example"))

@@ -2,13 +2,12 @@ package com.mihomo.tproxy.ui
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
@@ -17,13 +16,13 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.DeleteOutline
+import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -34,10 +33,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -47,6 +44,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -54,19 +52,31 @@ import com.mihomo.tproxy.model.Profile
 import com.mihomo.tproxy.vm.SubsViewModel
 
 @Composable
-fun SubsScreen(vm: SubsViewModel, onAddClick: () -> Unit) {
+fun SubsScreen(
+    vm: SubsViewModel,
+    onAddClick: () -> Unit,
+    onViewProfile: (String) -> Unit = {},
+    onEditProfile: (String) -> Unit = {}
+) {
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val activeId by vm.activeId.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
     val cs = MaterialTheme.colorScheme
+    val fl = LocalFlClashColors.current
 
     Column(
         modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 20.dp)
+            .fillMaxSize()
+            .background(fl.page)
+            .padding(horizontal = 16.dp)
     ) {
-        Spacer(Modifier.height(12.dp))
-        Row(verticalAlignment = Alignment.CenterVertically) {
+        Spacer(Modifier.height(10.dp))
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
             Column(Modifier.weight(1f)) {
                 Text("订阅", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface)
                 Text(
@@ -91,12 +101,9 @@ fun SubsScreen(vm: SubsViewModel, onAddClick: () -> Unit) {
         Spacer(Modifier.height(14.dp))
 
         LazyColumn(
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-            contentPadding = PaddingValues(bottom = 98.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+            contentPadding = PaddingValues(bottom = 108.dp)
         ) {
-            item {
-                MergeBannerCard(profiles = profiles, onMerge = { vm.mergeAll() })
-            }
             if (profiles.isEmpty()) {
                 item {
                     EmptyStateCard(
@@ -107,86 +114,37 @@ fun SubsScreen(vm: SubsViewModel, onAddClick: () -> Unit) {
                 }
             }
             items(profiles, key = { it.id }) { p ->
-                ProfileCard(p = p, active = p.id == activeId, vm = vm)
+                ProfileCard(
+                    p = p,
+                    active = p.id == activeId,
+                    vm = vm,
+                    onView = { onViewProfile(p.id) },
+                    onEdit = { onEditProfile(p.id) }
+                )
             }
         }
     }
 }
 
 @Composable
-private fun MergeBannerCard(profiles: List<Profile>, onMerge: () -> Unit) {
-    val cs = MaterialTheme.colorScheme
-    val enabled = profiles.count { !it.isMerge } > 0
-    val interaction = remember { MutableInteractionSource() }
-    Surface(
-        modifier = Modifier
-            .fillMaxWidth()
-            .expressivePressScale(interaction, 0.98f),
-        shape = RoundedCornerShape(28.dp),
-        color = cs.secondaryContainer
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .clickable(
-                    interactionSource = interaction,
-                    indication = ripple(),
-                    enabled = enabled,
-                    onClick = onMerge
-                )
-                .padding(18.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Box(
-                modifier = Modifier
-                    .size(44.dp)
-                    .clip(RoundedCornerShape(16.dp))
-                    .background(cs.primary),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    Icons.Rounded.AutoAwesome,
-                    contentDescription = null,
-                    tint = cs.onPrimary,
-                    modifier = Modifier.size(22.dp)
-                )
-            }
-            Spacer(Modifier.width(14.dp))
-            Column(Modifier.weight(1f)) {
-                Text(
-                    "整合全部节点",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = cs.onSecondaryContainer
-                )
-                Spacer(Modifier.height(2.dp))
-                Text(
-                    "自动去重 · 按地区分组 · 自动择优",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = cs.onSecondaryContainer.copy(alpha = 0.8f)
-                )
-            }
-            Spacer(Modifier.width(8.dp))
-            TonalBadge(
-                text = "整合",
-                containerColor = cs.primary,
-                contentColor = cs.onPrimary
-            )
-        }
-    }
-}
-
-@Composable
-private fun ProfileCard(p: Profile, active: Boolean, vm: SubsViewModel) {
+private fun ProfileCard(
+    p: Profile,
+    active: Boolean,
+    vm: SubsViewModel,
+    onView: () -> Unit,
+    onEdit: () -> Unit
+) {
     var confirmDelete by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
+    val fl = LocalFlClashColors.current
     val status = LocalStatusColors.current
 
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = if (active) cs.primaryContainer.copy(alpha = 0.42f) else cs.surfaceContainerLow
+    FlClashDashboardCard(
+        cornerRadius = FlClashCorner.Card,
+        containerColor = fl.card,
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 18.dp)
     ) {
-        Column(Modifier.padding(16.dp)) {
+        Column(Modifier.fillMaxWidth()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -207,7 +165,7 @@ private fun ProfileCard(p: Profile, active: Boolean, vm: SubsViewModel) {
                             )
                         }
                     }
-                    Spacer(Modifier.height(3.dp))
+                    Spacer(Modifier.height(4.dp))
                     Text(
                         text = buildString {
                             append(kindLabel(p))
@@ -225,6 +183,7 @@ private fun ProfileCard(p: Profile, active: Boolean, vm: SubsViewModel) {
                 }
 
                 if (!active) {
+                    Spacer(Modifier.width(8.dp))
                     FilledTonalButton(
                         onClick = { vm.activate(p.id) },
                         shape = CircleShape,
@@ -233,24 +192,6 @@ private fun ProfileCard(p: Profile, active: Boolean, vm: SubsViewModel) {
                     ) {
                         Text("启用", style = MaterialTheme.typography.labelMedium)
                     }
-                }
-                if (p.kind == "url") {
-                    IconButton(onClick = { vm.updateProfile(p.id) }) {
-                        Icon(
-                            Icons.Rounded.Refresh,
-                            contentDescription = "更新订阅",
-                            tint = cs.onSurfaceVariant,
-                            modifier = Modifier.size(19.dp)
-                        )
-                    }
-                }
-                IconButton(onClick = { confirmDelete = true }) {
-                    Icon(
-                        Icons.Rounded.DeleteOutline,
-                        contentDescription = "删除订阅",
-                        tint = status.danger,
-                        modifier = Modifier.size(19.dp)
-                    )
                 }
             }
 
@@ -265,7 +206,7 @@ private fun ProfileCard(p: Profile, active: Boolean, vm: SubsViewModel) {
                         .height(7.dp)
                         .clip(CircleShape),
                     color = if (ratio > 0.9f) status.danger else cs.primary,
-                    trackColor = cs.surfaceContainerHighest,
+                    trackColor = fl.inset,
                     strokeCap = StrokeCap.Round
                 )
                 Spacer(Modifier.height(6.dp))
@@ -283,6 +224,51 @@ private fun ProfileCard(p: Profile, active: Boolean, vm: SubsViewModel) {
                             color = cs.onSurfaceVariant
                         )
                     }
+                }
+            }
+
+            Spacer(Modifier.height(14.dp))
+
+            // Action row: View config, Edit config, Update (URL only), Delete
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                ProfileActionChip(
+                    icon = Icons.Rounded.Visibility,
+                    label = "查看配置",
+                    onClick = onView
+                )
+                ProfileActionChip(
+                    icon = Icons.Rounded.Edit,
+                    label = "编辑",
+                    onClick = onEdit
+                )
+                Spacer(Modifier.weight(1f))
+                if (p.kind == "url") {
+                    IconButton(
+                        onClick = { vm.updateProfile(p.id) },
+                        modifier = Modifier.size(36.dp)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Refresh,
+                            contentDescription = "更新订阅",
+                            tint = cs.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp)
+                        )
+                    }
+                }
+                IconButton(
+                    onClick = { confirmDelete = true },
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        Icons.Rounded.DeleteOutline,
+                        contentDescription = "删除订阅",
+                        tint = status.danger,
+                        modifier = Modifier.size(19.dp)
+                    )
                 }
             }
         }
@@ -312,10 +298,40 @@ private fun ProfileCard(p: Profile, active: Boolean, vm: SubsViewModel) {
     }
 }
 
+@Composable
+private fun ProfileActionChip(
+    icon: ImageVector,
+    label: String,
+    onClick: () -> Unit
+) {
+    val cs = MaterialTheme.colorScheme
+    val fl = LocalFlClashColors.current
+    Row(
+        modifier = Modifier
+            .clip(CircleShape)
+            .background(fl.block)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(
+            imageVector = icon,
+            contentDescription = null,
+            tint = cs.primary,
+            modifier = Modifier.size(15.dp)
+        )
+        Spacer(Modifier.width(5.dp))
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelMedium,
+            color = cs.onSurface
+        )
+    }
+}
+
 private fun kindLabel(p: Profile): String = when (p.kind) {
     "url" -> "订阅链接"
     "yaml" -> "Clash 配置"
     "links" -> "分享链接"
-    "merge" -> "聚合节点"
     else -> p.kind
 }

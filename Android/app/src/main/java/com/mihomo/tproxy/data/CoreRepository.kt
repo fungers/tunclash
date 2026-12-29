@@ -10,6 +10,7 @@ import com.mihomo.tproxy.core.CoreUpdater
 import com.mihomo.tproxy.core.MihomoApi
 import com.mihomo.tproxy.core.NetworkMonitor
 import com.mihomo.tproxy.core.NetworkRecovery
+import com.mihomo.tproxy.core.OutboundIpProber
 import com.mihomo.tproxy.core.WifiPolicy
 import com.mihomo.tproxy.core.RootShell
 import com.mihomo.tproxy.model.ConnectionsUiState
@@ -59,6 +60,7 @@ import java.net.URL
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Single source of truth for Mihomo runtime control, local controller HTTP calls,
@@ -135,7 +137,14 @@ class CoreRepository(
         private const val APP_UPDATE_TTL_MS = 60L * 60L * 1000L
         /** Auto-stop the zero-TUN probe core after idle so closed proxy uses zero background RAM/CPU. */
         private const val PROBE_IDLE_MS = 30_000L
+        /** Reuse a resolved outbound IP for the same route/node for 5 minutes unless force-refreshed. */
+        private const val IP_CACHE_TTL_MS = 5 * 60_000L
     }
+
+    private data class CachedOutboundIp(
+        val state: OutboundIpState,
+        val updatedAtMs: Long
+    )
 
     private val probeApi: MihomoApi = MihomoApi(settingsRepo.secret, CoreManager.PROBE_PORT)
 
@@ -171,6 +180,7 @@ class CoreRepository(
     private var lastIpProbeMs = 0L
 
     private val ipCheckSeq = java.util.concurrent.atomic.AtomicLong(0L)
+    private val outboundIpCache = ConcurrentHashMap<String, CachedOutboundIp>()
     private val selectionSeq = java.util.concurrent.atomic.AtomicLong(0L)
     private val profileSwitchSeq = java.util.concurrent.atomic.AtomicLong(0L)
 
@@ -188,6 +198,7 @@ class CoreRepository(
     private var logJob: Job? = null
     private var logFlushJob: Job? = null
     private var pollJob: Job? = null
+    private var ipCheckJob: Job? = null
     private var speedTestJob: Job? = null
     private var probeIdleJob: Job? = null
     private var networkBannerJob: Job? = null
@@ -450,7 +461,8 @@ class CoreRepository(
         if (claim == "handled" || claim == "busy") {
             if (claim == "handled") lastHandledInterface = interfaceName
             applyNetworkPolicy(effectiveSnapshot)
-            checkOutboundIp()
+            clearOutboundIpCache()
+            checkOutboundIp(force = true)
             return
         }
         val token = claim.toLongOrNull()
@@ -496,7 +508,8 @@ class CoreRepository(
         } else if (settingsRepo.settings.value.notifyNetworkSwitch) {
             HandoffNotifier.show(app, msg)
         }
-        checkOutboundIp()
+        clearOutboundIpCache()
+        checkOutboundIp(force = true)
     }
 
     fun setNotifyNetworkSwitch(enabled: Boolean) {
@@ -550,7 +563,7 @@ class CoreRepository(
         }
         if (running) ensureUplinkBound(liveConfig)
         if (previous.useProxyForIp != _coreState.value.useProxyForIp) {
-            checkOutboundIp(delayMs = 250L)
+            checkOutboundIp(delayMs = 80L)
         }
         if (running && !wasRunning && isForeground) startStreams()
         if (running && (!light || !wasRunning)) {
@@ -690,7 +703,7 @@ class CoreRepository(
                 it.copy(coreRunning = true, startedAt = System.currentTimeMillis(), paused = false, mode = mode)
             }
             lastIpNodeKey = ""
-            checkOutboundIp(delayMs = 250L, reset = true)
+            checkOutboundIp(delayMs = 80L, reset = true)
             if (isForeground) startStreams()
             refreshProxies()
             refreshConnections()
@@ -768,7 +781,6 @@ class CoreRepository(
                 loadOfflineProxies(preserveDelays = true)
             }
             _connectionsState.value = ConnectionsUiState()
-            _outboundIpState.value = OutboundIpState()
             lastIpNodeKey = ""
             lastIpProbeMs = 0L
             _coreState.update {
@@ -781,7 +793,7 @@ class CoreRepository(
                 )
             }
             emitMessage(message)
-            checkOutboundIp(delayMs = 300L)
+            checkOutboundIp(delayMs = 80L, reset = true)
         } finally {
             expectingStop = false
         }
@@ -843,6 +855,7 @@ class CoreRepository(
                 }
                 try {
                     delay(300)
+                    clearOutboundIpCache()
                     if (startEngineLocked()) emitMessage("已重启") else emitMessage("重启失败")
                     refreshStatus()
                 } finally {
@@ -886,7 +899,7 @@ class CoreRepository(
                         else -> "规则模式"
                     }
                 )
-                checkOutboundIp(delayMs = 150L)
+                checkOutboundIp(delayMs = 60L, reset = true)
             } finally {
                 onComplete()
             }
@@ -964,6 +977,7 @@ class CoreRepository(
             bindPhysicalUplink()
             api.closeAllConnections()
             api.flushDnsCache()
+            clearOutboundIpCache()
             if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
             emitMessage("配置已热重载")
             return@withLock true
@@ -1024,7 +1038,6 @@ class CoreRepository(
             providerResolver = { rel -> if (RootShell.hasRoot()) core.readDataFile(rel) else null }
         )
         _proxiesState.value = preview
-        profileRepo.syncMergedNodeCount(preview.nodes.size)
     }
 
     private fun cancelOfflineProbeLocked() {
@@ -1220,11 +1233,10 @@ class CoreRepository(
                         if (modeApplied) _coreState.update { it.copy(mode = mode, paused = false) }
                     }
                     lastIpNodeKey = ""
-                    val modeNow = _coreState.value.mode
-                    _outboundIpState.value = OutboundIpState(loading = true, viaProxy = modeNow != "direct")
+                    clearOutboundIpCache()
                     if (switchSeq == profileSwitchSeq.get()) {
+                        checkOutboundIp(delayMs = 80L, reset = true)
                         refreshProxies(expectedProfileSeq = switchSeq)
-                        checkOutboundIp(delayMs = 150L)
                         emitMessage("已切换到「$name」· ${_proxiesState.value.nodes.size} 个节点")
                     }
                 } finally {
@@ -1251,7 +1263,6 @@ class CoreRepository(
         val parsed = parseControllerProxiesJson(j)
         if (selectionSeq.get() != startSelSeq || profileSwitchSeq.get() != startProfSeq) return
         _proxiesState.value = parsed
-        profileRepo.syncMergedNodeCount(parsed.nodes.size)
         maybeCalibrateOutboundIp()
     }
 
@@ -1394,11 +1405,9 @@ class CoreRepository(
             }
             if (seq != selectionSeq.get()) return@launch
             lastIpNodeKey = ""
-            val viaProxy = _coreState.value.connected && _coreState.value.mode != "direct"
-            _outboundIpState.value = OutboundIpState(loading = true, viaProxy = viaProxy)
+            checkOutboundIp(delayMs = 40L, reset = true)
             delay(60)
             refreshProxies(expectedSelectionSeq = seq)
-            checkOutboundIp(delayMs = 80L)
             emitMessage(if (ok) "已切换: $targetNode" else "切换失败: $targetNode")
         }
     }
@@ -1409,7 +1418,7 @@ class CoreRepository(
         groups.firstOrNull { it.name == ConfigComposer.TARGET }?.let { return it.name }
         groups.firstOrNull { it.type == "Selector" && it.name != "GLOBAL" }?.let { return it.name }
         val active = settingsRepo.profile(settingsRepo.activeId.value)
-        if (active != null && !active.isMerge && active.content.isNotBlank()) {
+        if (active != null && active.content.isNotBlank()) {
             ConfigComposer.mainTarget(active.content)?.let { return it }
         }
         return ConfigComposer.TARGET
@@ -1770,133 +1779,83 @@ class CoreRepository(
         }
     }
 
-    fun checkOutboundIp(delayMs: Long = 0L, reset: Boolean = false) {
-        val (seq, useProxy) = synchronized(ipCheckSeq) {
-            val useProxy = _coreState.value.useProxyForIp
-            _outboundIpState.update { current ->
-                if (reset || current.viaProxy != useProxy) {
-                    OutboundIpState(loading = true, viaProxy = useProxy)
-                } else {
-                    current.copy(loading = true, error = "")
-                }
-            }
-            ipCheckSeq.incrementAndGet() to useProxy
+    private fun currentIpCacheKey(useProxy: Boolean): String =
+        if (!useProxy) {
+            "direct"
+        } else {
+            "proxy|${_coreState.value.mode}|${resolveActiveLeafNode(_proxiesState.value.groups)}"
         }
-        scope.launch {
+
+    private fun clearOutboundIpCache() {
+        outboundIpCache.clear()
+    }
+
+    fun checkOutboundIp(delayMs: Long = 0L, reset: Boolean = false, force: Boolean = false) {
+        val (seq, useProxy, hit) = synchronized(ipCheckSeq) {
+            val useProxy = _coreState.value.useProxyForIp
+            val cacheKey = currentIpCacheKey(useProxy)
+            val now = System.currentTimeMillis()
+            val cached = if (!force) {
+                outboundIpCache[cacheKey]?.takeIf { now - it.updatedAtMs < IP_CACHE_TTL_MS }
+            } else {
+                null
+            }
+            ipCheckJob?.cancel()
+            val nextSeq = ipCheckSeq.incrementAndGet()
+            if (cached != null) {
+                lastIpProbeMs = now
+                _outboundIpState.value = cached.state.copy(loading = false, enriching = false, error = "")
+                Triple(nextSeq, useProxy, true)
+            } else {
+                _outboundIpState.update { current ->
+                    if (reset || current.viaProxy != useProxy) {
+                        OutboundIpState(loading = true, viaProxy = useProxy)
+                    } else {
+                        current.copy(loading = true, enriching = false, error = "")
+                    }
+                }
+                Triple(nextSeq, useProxy, false)
+            }
+        }
+        if (hit) return
+
+        val job = scope.launch(Dispatchers.IO) {
             if (delayMs > 0L) delay(delayMs)
             if (seq != ipCheckSeq.get()) return@launch
-            val result = if (useProxy) {
-                val proxy = Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 7890))
-                fetchOutboundIpVia(proxy, viaProxy = true)
+            val proxy = if (useProxy) {
+                Proxy(Proxy.Type.HTTP, InetSocketAddress("127.0.0.1", 7890))
             } else {
-                fetchOutboundIpVia(Proxy.NO_PROXY, viaProxy = false)
+                Proxy.NO_PROXY
             }
+            val result = OutboundIpProber.probe(
+                proxy = proxy,
+                viaProxy = useProxy,
+                onPartial = { partial ->
+                    synchronized(ipCheckSeq) {
+                        if (seq == ipCheckSeq.get()) {
+                            _outboundIpState.value = partial
+                        }
+                    }
+                }
+            )
             synchronized(ipCheckSeq) {
                 if (seq != ipCheckSeq.get()) return@launch
-                lastIpProbeMs = System.currentTimeMillis()
+                val now = System.currentTimeMillis()
+                lastIpProbeMs = now
                 _outboundIpState.value = result
-            }
-        }
-    }
-
-    private fun fetchOutboundIpVia(proxy: Proxy, viaProxy: Boolean): OutboundIpState {
-        // Direct mode (often mainland China): query domestic-friendly endpoint first so IP shows instantly.
-        if (!viaProxy) {
-            fetchJson("https://myip.ipip.net/json", proxy)?.let { j ->
-                val data = j.optJSONObject("data")
-                val ip = data?.optString("ip").orEmpty()
-                if (ip.isNotBlank()) {
-                    val loc = data?.optJSONArray("location")
-                    val country = loc?.optString(0).orEmpty()
-                    val region = loc?.optString(1).orEmpty()
-                    val city = loc?.optString(2).orEmpty().ifBlank { region }
-                    val isp = loc?.optString(4).orEmpty()
-                    val cc = if (country.contains("中国") || country.equals("China", true)) "CN" else ""
-                    return OutboundIpState(
-                        ip = ip,
-                        countryCode = cc,
-                        country = country,
-                        city = city,
-                        isp = isp,
-                        asn = "",
-                        viaProxy = false
-                    )
+                if (result.ip.isNotBlank() && result.error.isBlank()) {
+                    outboundIpCache[currentIpCacheKey(useProxy)] = CachedOutboundIp(result, now)
                 }
             }
         }
-        // Provider 1: ip.sb (fast, clean JSON with ASN & ISP)
-        fetchJson("https://api.ip.sb/geoip", proxy)?.let { j ->
-            val ip = j.optString("ip")
-            if (ip.isNotBlank()) {
-                return OutboundIpState(
-                    ip = ip,
-                    countryCode = j.optString("country_code").uppercase(Locale.US),
-                    country = j.optString("country"),
-                    city = j.optString("city"),
-                    isp = j.optString("isp").ifBlank { j.optString("organization") },
-                    asn = j.optInt("asn", 0).let { if (it > 0) "AS$it" else "" },
-                    viaProxy = viaProxy
-                )
+        synchronized(ipCheckSeq) {
+            if (seq == ipCheckSeq.get()) {
+                ipCheckJob = job
+            } else {
+                job.cancel()
             }
         }
-        // Provider 2: ipwho.is
-        fetchJson("https://ipwho.is/", proxy)?.let { j ->
-            val ip = j.optString("ip")
-            if (ip.isNotBlank() && j.optBoolean("success", true)) {
-                val conn = j.optJSONObject("connection")
-                return OutboundIpState(
-                    ip = ip,
-                    countryCode = j.optString("country_code").uppercase(Locale.US),
-                    country = j.optString("country"),
-                    city = j.optString("city"),
-                    isp = conn?.optString("isp").orEmpty().ifBlank { conn?.optString("org").orEmpty() },
-                    asn = conn?.optInt("asn", 0)?.let { if (it > 0) "AS$it" else "" }.orEmpty(),
-                    viaProxy = viaProxy
-                )
-            }
-        }
-        // Provider 3: ipinfo.io
-        fetchJson("https://ipinfo.io/json", proxy)?.let { j ->
-            val ip = j.optString("ip")
-            if (ip.isNotBlank()) {
-                val org = j.optString("org")
-                val asn = org.substringBefore(" ", "").takeIf { it.startsWith("AS") }.orEmpty()
-                val isp = if (asn.isNotEmpty()) org.removePrefix(asn).trim() else org
-                return OutboundIpState(
-                    ip = ip,
-                    countryCode = j.optString("country").uppercase(Locale.US),
-                    country = j.optString("country"),
-                    city = j.optString("city"),
-                    isp = isp,
-                    asn = asn,
-                    viaProxy = viaProxy
-                )
-            }
-        }
-        return OutboundIpState(
-            viaProxy = viaProxy,
-            error = if (viaProxy) "出口 IP 探测失败，请检查当前节点" else "当前网络 IP 探测失败"
-        )
     }
-
-    private fun fetchJson(url: String, proxy: Proxy): JSONObject? = runCatching {
-        val c = URL(url).openConnection(proxy) as HttpURLConnection
-        c.connectTimeout = 5000
-        c.readTimeout = 6000
-        c.useCaches = false
-        c.setRequestProperty("User-Agent", "FhClash/${BuildConfig.VERSION_NAME}")
-        c.setRequestProperty("Accept", "application/json")
-        // Force a fresh socket instead of reusing HttpURLConnection's keep-alive pool,
-        // which otherwise stays pinned to the previously selected proxy node.
-        c.setRequestProperty("Connection", "close")
-        try {
-            if (c.responseCode !in 200..299) return null
-            val text = c.inputStream.bufferedReader().readText()
-            JSONObject(text)
-        } finally {
-            c.disconnect()
-        }
-    }.getOrNull()
 
     fun testPlatforms() {
         scope.launch {

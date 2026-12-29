@@ -200,13 +200,6 @@ fun SettingsScreen(
                 onClick = onOpenRules
             )
             ExpressiveListItem(
-                title = "聚合节点过滤",
-                subtitle = if (s.mergeFilter.isBlank()) "不过滤（整合全部节点）" else "排除：${s.mergeFilter}",
-                leadingIcon = Icons.Rounded.FilterAlt,
-                position = ExpressiveItemPosition.MIDDLE,
-                onClick = { dialog = "mergefilter" }
-            )
-            ExpressiveListItem(
                 title = "分应用代理",
                 subtitle = if (!s.perAppEnabled) "关闭 · 全部应用走代理（点此挑选应用与多开分身）"
                 else (if (s.perAppWhitelist) "白名单 · 仅选中的 ${s.perAppPackages.size} 个应用走代理"
@@ -701,13 +694,6 @@ fun SettingsScreen(
                 }) { Text("稍后") }
             }
         )
-    }
-
-    if (dialog == "mergefilter") {
-        MergeFilterDialog(s.mergeFilter, { dialog = null }) { v ->
-            vm.applySettings(s.copy(mergeFilter = v))
-            dialog = null
-        }
     }
 
     if (dialog == "ads") {

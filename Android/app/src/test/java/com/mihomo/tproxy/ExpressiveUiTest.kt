@@ -61,6 +61,8 @@ import com.mihomo.tproxy.ui.FlClashCorner
 import com.mihomo.tproxy.ui.FlClashDashboardCard
 import com.mihomo.tproxy.ui.FlClashFlagGlobeBadge
 import com.mihomo.tproxy.ui.FlClashGlowBackdrop
+import com.mihomo.tproxy.ui.FlClashSkeletonPill
+import com.mihomo.tproxy.ui.FlClashSkeletonText
 import com.mihomo.tproxy.ui.GlobeMotion
 import com.mihomo.tproxy.ui.LocalFlClashColors
 import com.mihomo.tproxy.ui.LocalStatusColors
@@ -185,6 +187,155 @@ class ExpressiveUiTest {
         rule.onNodeWithContentDescription("刷新出口 IP").assertIsDisplayed().performClick()
         assertEquals("JP", country)
         rule.waitForIdle()
+    }
+
+    @Test
+    fun flagGlobeLoadingStatesRenderCleanly() {
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            TunClashTheme(darkTheme = false, dynamicColor = false) {
+                Row(
+                    modifier = Modifier.padding(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(24.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    FlClashFlagGlobeBadge(code = "", size = 46.dp, loading = true, active = false)
+                    FlClashFlagGlobeBadge(code = "JP", size = 46.dp, loading = true, active = true)
+                    FlClashFlagGlobeBadge(code = "", size = 46.dp, loading = false, failed = true, active = false)
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(450)
+        rule.runOnIdle {}
+    }
+
+    @Test
+    fun renderIpLoadingStatesWhenEnabled() {
+        val outDir = System.getenv("TUNCLASH_DUMP_PREVIEWS")?.takeIf { it.isNotBlank() } ?: return
+        File(outDir).mkdirs()
+        rule.mainClock.autoAdvance = false
+        rule.setContent {
+            TunClashTheme(darkTheme = false, dynamicColor = false) {
+                val cs = MaterialTheme.colorScheme
+                val fl = LocalFlClashColors.current
+                Column(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(fl.page)
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp)
+                ) {
+                    Text("IP 加载状态对比（FlClash 风格）", style = MaterialTheme.typography.titleMedium, color = cs.onSurface)
+
+                    // 1. 首次加载：呼吸骨架圆 + 骨架文字（无蓝色四叶草遮盖）
+                    IpStatePreviewCard(label = "1. 首次加载（骨架占位）") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FlClashFlagGlobeBadge(code = "", size = 46.dp, loading = true, active = false)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                FlClashSkeletonText(width = 136.dp, height = 18.dp, lineHeight = 23.dp)
+                                Spacer(Modifier.height(5.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TonalBadge("代理出口", cs.primaryContainer, cs.onPrimaryContainer)
+                                    FlClashSkeletonPill(width = 62.dp, height = 22.dp)
+                                }
+                            }
+                        }
+                    }
+
+                    // 2. 已有国旗刷新中：清晰国旗 + 外圈空心细弧环
+                    IpStatePreviewCard(label = "2. 刷新中（外圈空心细环）") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FlClashFlagGlobeBadge(code = "JP", size = 46.dp, loading = true, active = true)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "103.84.216.18",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 18.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = cs.onSurface
+                                )
+                                Spacer(Modifier.height(5.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TonalBadge("代理出口", cs.primaryContainer, cs.onPrimaryContainer)
+                                    TonalBadge("日本 · Tokyo", fl.block, cs.onSurfaceVariant)
+                                }
+                            }
+                        }
+                    }
+
+                    // 3. 极速 IP 先出，富信息后台补齐
+                    IpStatePreviewCard(label = "3. 极速出 IP（信息补齐中）") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FlClashFlagGlobeBadge(code = "JP", size = 46.dp, loading = false, active = true)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "104.28.1.2",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 18.5.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = cs.onSurface
+                                )
+                                Spacer(Modifier.height(5.dp))
+                                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TonalBadge("代理出口", cs.primaryContainer, cs.onPrimaryContainer)
+                                    FlClashSkeletonPill(width = 56.dp, height = 22.dp)
+                                }
+                            }
+                        }
+                    }
+
+                    // 4. 加载失败：干净地球图标 + 错误提示
+                    IpStatePreviewCard(label = "4. 获取失败（点击重试）") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            FlClashFlagGlobeBadge(code = "", size = 46.dp, loading = false, failed = true, active = false)
+                            Spacer(Modifier.width(12.dp))
+                            Column(Modifier.weight(1f)) {
+                                Text(
+                                    "IP 获取失败",
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontSize = 18.5.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = cs.error
+                                )
+                                Spacer(Modifier.height(5.dp))
+                                Text("点击左侧图标重试", style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        rule.mainClock.advanceTimeBy(620)
+        rule.runOnUiThread {
+            val view: View = rule.activity.window.decorView.rootView
+            val bmp = Bitmap.createBitmap(view.width.coerceAtLeast(1), view.height.coerceAtLeast(1), Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(bmp)
+            view.draw(canvas)
+            FileOutputStream(File(outDir, "ip_loading_states.png")).use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        }
+    }
+
+    @Composable
+    private fun IpStatePreviewCard(label: String, content: @Composable () -> Unit) {
+        val cs = MaterialTheme.colorScheme
+        FlClashDashboardCard(
+            cornerRadius = FlClashCorner.Card,
+            contentPadding = PaddingValues(horizontal = 20.dp, vertical = 16.dp)
+        ) {
+            Column(Modifier.fillMaxWidth()) {
+                Text(label, style = MaterialTheme.typography.labelSmall, color = cs.onSurfaceVariant)
+                Spacer(Modifier.height(10.dp))
+                content()
+            }
+        }
     }
 
     @Test

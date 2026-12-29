@@ -206,7 +206,7 @@ fun HomeScreen(
                 ipState = outboundIp,
                 onRefreshIp = {
                     view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                    vm.checkOutboundIp()
+                    vm.checkOutboundIp(force = true)
                 },
                 onCopyIp = { ip ->
                     val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -607,57 +607,84 @@ private fun HeroIpPowerCard(
                 Spacer(Modifier.height(14.dp))
 
                 // Circular 3D-flipping country flag (tap to refresh exit IP) + Full IP & route chips
+                val awaitingIp = ipState.loading && ipState.ip.isBlank()
+                val failedNoIp = !ipState.loading && ipState.error.isNotBlank() && ipState.ip.isBlank()
                 val ipDisplay = when {
-                    ipState.loading && ipState.ip.isBlank() -> "获取 IP 中…"
-                    ipState.error.isNotBlank() -> "IP 获取失败"
-                    ipState.ip.isBlank() -> "点击国旗获取 IP"
+                    failedNoIp -> "IP 获取失败"
+                    ipState.ip.isBlank() -> "点击左侧获取 IP"
                     else -> ipState.ip
                 }
                 val isLongIp = ipDisplay.length > 16
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     FlClashFlagGlobeBadge(
-                        code = ipState.countryCode.ifBlank { "NET" },
+                        code = ipState.countryCode,
                         size = 46.dp,
                         loading = ipState.loading,
+                        failed = failedNoIp,
                         active = usingProxy && ipState.countryCode.isNotBlank(),
                         onClick = onRefreshIp
                     )
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
-                        Text(
-                            text = ipDisplay,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontSize = if (isLongIp) 13.5.sp else 18.5.sp,
-                                lineHeight = if (isLongIp) 18.sp else 23.sp,
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = cs.onSurface,
-                            maxLines = if (isLongIp) 2 else 1,
-                            softWrap = isLongIp,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = if (ipState.ip.isNotBlank()) {
-                                Modifier.clickable { onCopyIp(ipState.ip) }
-                            } else {
-                                Modifier
-                            }
-                        )
-                        Spacer(Modifier.height(5.dp))
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            TonalBadge(
-                                if (usingProxy) "代理出口" else "直连网络",
-                                if (usingProxy) cs.primaryContainer else LocalFlClashColors.current.block,
-                                if (usingProxy) cs.onPrimaryContainer else cs.onSurfaceVariant
+                        if (awaitingIp) {
+                            FlClashSkeletonText(
+                                width = 136.dp,
+                                height = 18.dp,
+                                lineHeight = 23.dp
                             )
-                            if (locText.isNotBlank()) {
+                        } else {
+                            Text(
+                                text = ipDisplay,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontSize = if (isLongIp) 13.5.sp else 18.5.sp,
+                                    lineHeight = if (isLongIp) 18.sp else 23.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (failedNoIp) cs.error else cs.onSurface,
+                                maxLines = if (isLongIp) 2 else 1,
+                                softWrap = isLongIp,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = when {
+                                    ipState.ip.isNotBlank() -> Modifier.clickable { onCopyIp(ipState.ip) }
+                                    failedNoIp || !ipState.loading -> Modifier.clickable { onRefreshIp() }
+                                    else -> Modifier
+                                }
+                            )
+                        }
+                        Spacer(Modifier.height(5.dp))
+                        if (failedNoIp) {
+                            Text(
+                                text = "点击左侧图标重试",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = cs.onSurfaceVariant,
+                                modifier = Modifier.clickable { onRefreshIp() }
+                            )
+                        } else {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 TonalBadge(
-                                    locText,
-                                    LocalFlClashColors.current.block,
-                                    cs.onSurfaceVariant
+                                    if (usingProxy) "代理出口" else "直连网络",
+                                    if (usingProxy) cs.primaryContainer else LocalFlClashColors.current.block,
+                                    if (usingProxy) cs.onPrimaryContainer else cs.onSurfaceVariant
                                 )
+                                when {
+                                    locText.isNotBlank() -> {
+                                        TonalBadge(
+                                            locText,
+                                            LocalFlClashColors.current.block,
+                                            cs.onSurfaceVariant
+                                        )
+                                    }
+                                    awaitingIp -> {
+                                        FlClashSkeletonPill(width = 62.dp, height = 22.dp)
+                                    }
+                                    ipState.enriching -> {
+                                        FlClashSkeletonPill(width = 56.dp, height = 22.dp)
+                                    }
+                                }
                             }
                         }
                     }
@@ -693,13 +720,33 @@ private fun HeroIpPowerCard(
                             color = cs.onSurfaceVariant
                         )
                         Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = orgText.ifBlank { if (state.coreRunning) "mihomo ${state.version.ifBlank { "ready" }}" else "—" },
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = cs.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                        when {
+                            orgText.isNotBlank() -> {
+                                Text(
+                                    text = orgText,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            ipState.loading || ipState.enriching -> {
+                                FlClashSkeletonText(
+                                    width = 96.dp,
+                                    height = 14.dp,
+                                    lineHeight = 20.dp
+                                )
+                            }
+                            else -> {
+                                Text(
+                                    text = if (state.coreRunning) "mihomo ${state.version.ifBlank { "ready" }}" else "—",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = cs.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }

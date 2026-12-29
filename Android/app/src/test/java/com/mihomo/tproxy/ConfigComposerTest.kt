@@ -91,16 +91,6 @@ rules:
     }
 
     @Test
-    fun mergeDeduplicatesAndGroupsByRegion() {
-        val merged = ConfigComposer.merge(listOf(clashSub, links), settings)
-        assertEquals(7, ConfigComposer.nodeCount(merged))
-        val again = ConfigComposer.merge(listOf(clashSub, links, links), settings)
-        assertEquals(7, ConfigComposer.nodeCount(again))
-        assertTrue(again.contains("🇸🇬 新加坡") || again.contains("新加坡"))
-        dump("03-merge.yaml", merged)
-    }
-
-    @Test
     fun perAppBlacklistUsesExcludeUid() {
         // per-app is enforced by the tun device (uid lists), never by rewriting rules
         val s = settings.copy(perAppEnabled = true, perAppWhitelist = false, perAppUids = setOf(10086, 10087))
@@ -198,7 +188,7 @@ rules:
     - MATCH,DIRECT
 """.trimIndent()
         assertEquals(2, ConfigComposer.nodeCount(cfg))
-        val out = ConfigComposer.merge(listOf(cfg), settings)
+        val out = ConfigComposer.compose(cfg, settings)
         assertTrue(!out.contains("\\_"))
         assertTrue(out.contains("US_节点 01"))
         dump("08-escape.yaml", out)
@@ -261,9 +251,9 @@ rules:
 proxies:
   - { name: '🇺🇸 美国 $1/月', type: vless, server: a.example.com, port: 8443, uuid: 1111, grpc-opts: { grpc-service-name: "my-svc" } }
 """.trimIndent()
-        val merged = ConfigComposer.merge(listOf(flow), settings)
-        assertTrue(merged.contains("\$1/月"))
-        assertTrue(merged.contains("grpc-service-name: \"my-svc\""))
+        val composed = ConfigComposer.compose(flow, settings)
+        assertTrue(composed.contains("\$1/月"))
+        assertTrue(composed.contains("grpc-service-name: \"my-svc\""))
 
         val non443 = "vless://11111111-2222-3333-4444-555555555555@us.example.com:8443?security=tls&sni=us.example.com#US8443"
         val out = ConfigComposer.compose(non443, settings)

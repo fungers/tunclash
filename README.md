@@ -23,7 +23,7 @@
 | **分应用代理（支持多开/分身）** | 支持「仅选中走代理（白名单） / 仅选中直连（黑名单） / 全部应用」；通过 Root 扫描全系统多用户空间，支持双开 / 三开 / 四开应用独立勾选；列表按需代理程度智能排序；白名单模式自动使用 `gvisor` 栈，未勾选应用与热点完全直连不进内核 |
 | **热点兼容与切网自愈** | 自动识别并动态放行手机热点子网（`pref 8990` 去程/回程双放行），开热点稳定直连；后台 `netwatch` 监测 Wi-Fi / 蜂窝切换秒级重绑物理网卡，严格排除 VoLTE/IMS 受限网卡，杜绝久用切网断网 |
 | **首页一体化与双列节点** | 首页合并实时公网 IP、归属地、运行状态与大启停开关，独立「出站」卡片一键切规则 / 全局 / 直连并直达分应用设置；节点页双列网格布局；底部采用 FlClash 风格可拖动镜片导航栏 |
-| **订阅导入与聚合** | 支持 Clash 订阅链接（自动识别 YAML / base64 分享链接）、多行节点链接、本地 YAML；支持多订阅去重聚合与地区自动分组、关键词过滤与跳过自签名证书校验 |
+| **订阅导入与配置编辑** | 支持 Clash 订阅链接（自动识别 YAML / base64 分享链接）、多行节点链接、本地 YAML；支持内置全屏查看原始/生效配置、在线编辑校验与热重载，以及跳过自签名证书校验 |
 | **自动选优与平台检测** | 并发测试叶子节点真实延迟（可随时取消、实时进度）并自动选出最快节点；一键检测 Google / YouTube / ChatGPT / GitHub / Netflix / Telegram / X / Spotify / Instagram / 百度可用性 |
 | **在线广告规则** | 内置 `GEOSITE,category-ads-all` 并支持自定义 mihomo `rule-provider`（含常见预设），支持手动更新、条数统计与定时刷新 |
 | **场景策略** | 按 Wi-Fi 名称（SSID）自动切换模式：黑名单命中走直连、白名单命中走代理；非 Wi-Fi 可单独配置规则 / 全局 / 直连 |
@@ -77,7 +77,7 @@ tunclash/
 ### 4.2 仅安装 App（推荐）
 
 ```bash
-adb install -r FhClash-v1.8.5.apk
+adb install -r FhClash-v1.8.6.apk
 ```
 
 1. 打开 **FhClash**，在 KernelSU / Magisk 弹窗中授予 Root 权限（建议记住授权）。
@@ -88,8 +88,8 @@ adb install -r FhClash-v1.8.5.apk
 ### 4.3 刷入模块（可选）
 
 ```bash
-adb push FhClash-Module-v1.8.5.zip /data/local/tmp/
-adb shell su -c "ksud module install /data/local/tmp/FhClash-Module-v1.8.5.zip"
+adb push FhClash-Module-v1.8.6.zip /data/local/tmp/
+adb shell su -c "ksud module install /data/local/tmp/FhClash-Module-v1.8.6.zip"
 ```
 
 模块与 App 共用 `/data/adb/mihomo_tproxy` 目录，状态互通；安装模块不会覆盖已手动升级的新版内核。

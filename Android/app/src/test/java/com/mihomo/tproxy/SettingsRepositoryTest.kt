@@ -68,7 +68,7 @@ class SettingsRepositoryTest {
     }
 
     @Test
-    fun profileRepositoryMergesDeduplicatesAndManagesAdSources() {
+    fun profileRepositorySavesEditsAndManagesAdSources() {
         val dsFile = File(tmp.newFolder(), "profiles.preferences_pb")
         val ds = PreferenceDataStoreFactory.create(produceFile = { dsFile })
         val settingsRepo = SettingsRepository(ds, CoroutineScope(SupervisorJob() + Dispatchers.IO))
@@ -76,14 +76,21 @@ class SettingsRepositoryTest {
 
         val linkA = "trojan://pass@hk1.example.com:443?sni=hk1.example.com#HK1"
         val linkB = "trojan://pass@jp1.example.com:443?sni=jp1.example.com#JP1"
-        assertTrue(profileRepo.addProfile(linkA).isSuccess)
+        val added = profileRepo.addProfile(linkA)
+        assertTrue(added.isSuccess)
         assertTrue(profileRepo.addProfile(linkB).isSuccess)
         assertEquals(2, settingsRepo.profiles.value.size)
 
-        val merged = profileRepo.mergeAll()
-        assertTrue(merged.isSuccess)
-        assertEquals(2, merged.getOrThrow().first.nodeCount)
-        assertEquals(2, merged.getOrThrow().second)
+        val edited = profileRepo.saveProfileConfig(
+            id = added.getOrThrow().id,
+            name = "自定义节点组",
+            url = "",
+            content = "$linkA\n$linkB"
+        )
+        assertTrue(edited.isSuccess)
+        assertEquals("自定义节点组", edited.getOrThrow().name)
+        assertEquals(2, edited.getOrThrow().nodeCount)
+        assertTrue(profileRepo.composeProfilePreview(added.getOrThrow().id).orEmpty().contains("HK1"))
 
         val adRes = profileRepo.addAdSource("https://example.com/ad.list", "classical", "text")
         assertTrue(adRes.isSuccess)

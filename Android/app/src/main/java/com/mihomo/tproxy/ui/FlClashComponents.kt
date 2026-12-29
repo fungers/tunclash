@@ -8,7 +8,11 @@ import android.view.HapticFeedbackConstants
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
@@ -21,8 +25,10 @@ import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.PowerSettingsNew
@@ -40,9 +46,12 @@ import androidx.compose.ui.composed
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.asComposePath
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
@@ -575,5 +584,106 @@ fun FlClashBloomStartToggle(
                 modifier = Modifier.size(size * 0.28f)
             )
         }
+    }
+}
+
+/**
+ * 1:1 port of `prism_ui` `ActivityIndicator`: a clean hollow stretching arc over a faint circular
+ * track (`liveArea = 20 / 24`, 3200ms loop, 3 turns, 2 stretches).
+ */
+@Composable
+fun FlClashActivityIndicator(
+    modifier: Modifier = Modifier,
+    size: Dp = 24.dp,
+    color: Color = MaterialTheme.colorScheme.primary,
+    strokeWidth: Dp? = null
+) {
+    val infinite = rememberInfiniteTransition(label = "flClashActivity")
+    val progress by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 3200, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "flClashActivityPhase"
+    )
+    Canvas(modifier = modifier.size(size)) {
+        val side = this.size.minDimension
+        val sw = strokeWidth?.toPx()
+            ?: (side / 9f).coerceIn(1.5.dp.toPx(), 3.6.dp.toPx())
+        val radius = (side * (20f / 24f) - sw) / 2f
+        if (radius <= 0f) return@Canvas
+        val center = Offset(this.size.width / 2f, this.size.height / 2f)
+        drawCircle(
+            color = color.copy(alpha = color.alpha * 0.20f),
+            radius = radius,
+            center = center,
+            style = Stroke(width = sw)
+        )
+        val stretch = 0.5f - 0.5f * cos(progress * 2f * 2f * PI.toFloat())
+        val startDeg = (progress * 3f + 0.14f * stretch) * 360f
+        val sweepDeg = lerp(0.10f, 0.62f, stretch) * 360f
+        drawArc(
+            color = color,
+            startAngle = startDeg,
+            sweepAngle = sweepDeg,
+            useCenter = false,
+            topLeft = Offset(center.x - radius, center.y - radius),
+            size = Size(radius * 2f, radius * 2f),
+            style = Stroke(width = sw, cap = StrokeCap.Round)
+        )
+    }
+}
+
+/**
+ * 1:1 port of `prism_ui` `SkeletonPill`: a calm breathing rounded pill (or circle when
+ * `width == height`) used as a placeholder while initial IP info is being fetched.
+ */
+@Composable
+fun FlClashSkeletonPill(
+    width: Dp,
+    height: Dp,
+    modifier: Modifier = Modifier,
+    color: Color = LocalFlClashColors.current.inset
+) {
+    val infinite = rememberInfiniteTransition(label = "flClashSkeleton")
+    val phase by infinite.animateFloat(
+        initialValue = 0f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 1600, easing = LinearEasing),
+            repeatMode = RepeatMode.Restart
+        ),
+        label = "flClashSkeletonPulse"
+    )
+    Box(
+        modifier = modifier
+            .size(width = width, height = height)
+            .graphicsLayer {
+                alpha = 0.75f + 0.25f * cos(2f * PI.toFloat() * phase)
+            }
+            .clip(CircleShape)
+            .background(color)
+    )
+}
+
+/**
+ * 1:1 port of `prism_ui` `SkeletonText`: reserves [lineHeight] vertically and centers a
+ * [FlClashSkeletonPill] so layout height never jumps when real text arrives.
+ */
+@Composable
+fun FlClashSkeletonText(
+    width: Dp,
+    height: Dp = 16.dp,
+    lineHeight: Dp = height + 4.dp,
+    modifier: Modifier = Modifier,
+    color: Color = LocalFlClashColors.current.inset
+) {
+    Box(
+        modifier = modifier.height(lineHeight),
+        contentAlignment = Alignment.CenterStart
+    ) {
+        FlClashSkeletonPill(width = width, height = height, color = color)
     }
 }

@@ -8,7 +8,7 @@ import java.util.concurrent.Callable
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 
-/** Outcome for one URL subscription; local and merge profiles are not jobs. */
+/** Outcome for one URL subscription; local profiles are not jobs. */
 data class ProfileUpdateResult(
     val id: String,
     val name: String,
@@ -17,15 +17,14 @@ data class ProfileUpdateResult(
 )
 
 data class ProfileUpdateSummary(
-    val results: List<ProfileUpdateResult>,
-    val mergeUpdated: Boolean
+    val results: List<ProfileUpdateResult>
 ) {
     val successCount: Int get() = results.count { it.success }
     val failures: List<ProfileUpdateResult> get() = results.filterNot { it.success }
 }
 
 /**
- * Owns subscription fetching, local/link parsing, multi-subscription merging,
+ * Owns subscription fetching, local/link parsing, profile config editing,
  * online ad-rule refreshes, and active YAML composition.
  */
 class ProfileRepository(
@@ -71,15 +70,73 @@ class ProfileRepository(
         val raw = candidate
         val s = if (raw.perAppEnabled) raw.copy(perAppUids = resolveUids(raw.perAppPackages)) else raw
         val p = settingsRepo.profile(settingsRepo.activeId.value)
-        return when {
-            p == null -> ConfigComposer.defaultConfig(s, uplinkInterface)
-            p.isMerge -> ConfigComposer.merge(
-                settingsRepo.profiles.value.filter { !it.isMerge && it.content.isNotBlank() }.map { it.content },
-                s,
-                uplinkInterface
-            )
-            else -> ConfigComposer.compose(p.content, s, uplinkInterface)
+        return if (p == null) {
+            ConfigComposer.defaultConfig(s, uplinkInterface)
+        } else {
+            ConfigComposer.compose(p.content, s, uplinkInterface)
         }
+    }
+
+    /** Composes a specific profile's final runnable mihomo YAML for inspection. */
+    fun composeProfilePreview(
+        id: String,
+        resolveUids: (Set<String>) -> Set<Int> = { emptySet() }
+    ): String? {
+        val p = settingsRepo.profile(id) ?: return null
+        val raw = settingsRepo.settings.value
+        val s = if (raw.perAppEnabled) raw.copy(perAppUids = resolveUids(raw.perAppPackages)) else raw
+        return ConfigComposer.compose(p.content, s)
+    }
+
+    /** Edits a profile's metadata and raw configuration content with validation. */
+    fun saveProfileConfig(
+        id: String,
+        name: String,
+        url: String,
+        content: String
+    ): Result<Profile> {
+        val existing = settingsRepo.profile(id)
+            ?: return Result.failure(IllegalStateException("配置不存在"))
+        val cleanName = name.trim()
+        if (cleanName.isBlank()) {
+            return Result.failure(IllegalArgumentException("配置名称不能为空"))
+        }
+        val cleanUrl = url.trim()
+        if (existing.kind == "url" && cleanUrl.isNotBlank() &&
+            !cleanUrl.startsWith("http://") && !cleanUrl.startsWith("https://")
+        ) {
+            return Result.failure(IllegalArgumentException("订阅链接需以 http:// 或 https:// 开头"))
+        }
+        val cleanContent = content.trim()
+        if (cleanContent.isBlank()) {
+            return Result.failure(IllegalArgumentException("配置内容不能为空"))
+        }
+        val count = ConfigComposer.nodeCount(cleanContent)
+        val trimmedStart = cleanContent.trimStart()
+        val expanded = com.mihomo.tproxy.core.ShareLinks.expand(trimmedStart)
+        val looksLikeConfig = trimmedStart.contains("proxies:") ||
+            trimmedStart.contains("proxy-providers:") ||
+            trimmedStart.contains("proxy-groups:") ||
+            trimmedStart.contains("rules:") ||
+            com.mihomo.tproxy.core.ShareLinks.looksLikeLinks(expanded)
+        if (count == 0 && !looksLikeConfig) {
+            return Result.failure(IllegalArgumentException("未识别到有效的 Clash 配置或节点链接"))
+        }
+        val nextKind = when {
+            existing.kind == "url" && cleanUrl.isNotBlank() -> "url"
+            trimmedStart.contains("proxies:") || trimmedStart.contains("proxy-groups:") || trimmedStart.contains("proxy-providers:") -> "yaml"
+            else -> "links"
+        }
+        val updated = existing.copy(
+            name = cleanName,
+            kind = nextKind,
+            url = if (nextKind == "url") cleanUrl else "",
+            content = cleanContent,
+            updatedAt = System.currentTimeMillis(),
+            nodeCount = count
+        )
+        settingsRepo.upsertProfile(updated)
+        return Result.success(updated)
     }
 
     fun addProfile(raw: String): Result<Profile> {
@@ -150,7 +207,7 @@ class ProfileRepository(
     fun updateAllDetailed(): ProfileUpdateSummary {
         val insecure = settingsRepo.settings.value.skipTlsVerify
         val targets = settingsRepo.profiles.value.filter { it.kind == "url" && it.url.isNotBlank() }
-        if (targets.isEmpty()) return ProfileUpdateSummary(emptyList(), refreshMerge())
+        if (targets.isEmpty()) return ProfileUpdateSummary(emptyList())
         val pool = Executors.newFixedThreadPool(minOf(3, targets.size))
         try {
             val jobs = targets.map { p ->
@@ -179,51 +236,10 @@ class ProfileRepository(
             }
             // invokeAll preserves target order even though the requests run concurrently.
             val results = pool.invokeAll(jobs).map { it.get() }
-            return ProfileUpdateSummary(results, refreshMerge())
+            return ProfileUpdateSummary(results)
         } finally {
             pool.shutdownNow()
             pool.awaitTermination(5, TimeUnit.SECONDS)
-        }
-    }
-
-    fun refreshMerge(): Boolean {
-        val existing = settingsRepo.profiles.value.firstOrNull { it.isMerge } ?: return false
-        val sources = settingsRepo.profiles.value.filter { !it.isMerge && it.content.isNotBlank() }
-        if (sources.isEmpty()) return false
-        val yaml = ConfigComposer.merge(sources.map { it.content }, settingsRepo.settings.value)
-        val count = ConfigComposer.nodeCount(yaml)
-        settingsRepo.upsertProfile(
-            existing.copy(
-                name = "聚合节点 · " + sources.size + " 个订阅",
-                updatedAt = System.currentTimeMillis(),
-                nodeCount = count
-            )
-        )
-        return true
-    }
-
-    fun mergeAll(): Result<Pair<Profile, Int>> {
-        val sources = settingsRepo.profiles.value.filter { !it.isMerge && it.content.isNotBlank() }
-        if (sources.isEmpty()) return Result.failure(IllegalStateException("没有可整合的订阅"))
-        val yaml = ConfigComposer.merge(sources.map { it.content }, settingsRepo.settings.value)
-        val count = ConfigComposer.nodeCount(yaml)
-        val existing = settingsRepo.profiles.value.firstOrNull { it.isMerge }
-        val p = Profile(
-            id = existing?.id ?: settingsRepo.newId(),
-            name = "聚合节点 · " + sources.size + " 个订阅",
-            kind = "merge",
-            content = "",
-            updatedAt = System.currentTimeMillis(),
-            nodeCount = count
-        )
-        settingsRepo.upsertProfile(p)
-        return Result.success(p to sources.size)
-    }
-
-    fun syncMergedNodeCount(liveNodeCount: Int) {
-        val active = settingsRepo.profile(settingsRepo.activeId.value) ?: return
-        if (active.isMerge && active.nodeCount != liveNodeCount) {
-            settingsRepo.upsertProfile(active.copy(nodeCount = liveNodeCount))
         }
     }
 

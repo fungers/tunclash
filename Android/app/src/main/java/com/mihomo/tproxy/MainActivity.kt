@@ -89,24 +89,28 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.ClipOp
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
-import androidx.compose.ui.input.pointer.positionChange
 import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
@@ -115,6 +119,8 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.util.lerp
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 import kotlin.math.exp
@@ -138,6 +144,7 @@ import com.mihomo.tproxy.ui.FlClashShadowStyle
 import com.mihomo.tproxy.ui.HomeScreen
 import com.mihomo.tproxy.ui.LocalFlClashColors
 import com.mihomo.tproxy.ui.LogsScreen
+import com.mihomo.tproxy.ui.ProfileEditorScreen
 import com.mihomo.tproxy.ui.RulesScreen
 import com.mihomo.tproxy.ui.NodesScreen
 import com.mihomo.tproxy.ui.SettingsScreen
@@ -168,6 +175,9 @@ object Routes {
     const val DIAGNOSTICS = "diagnostics"
     const val RULES = "rules"
     const val DISCLAIMER = "disclaimer"
+    const val PROFILE_EDITOR = "profile_editor/{id}/{edit}"
+
+    fun profileEditor(id: String, edit: Boolean): String = "profile_editor/$id/$edit"
 
     val topLevel = listOf(HOME, NODES, SUBS, SETTINGS)
 }
@@ -391,7 +401,28 @@ fun AppRoot(
                                 NodesScreen(vm = nodesVm)
                             }
                             composable(Routes.SUBS) {
-                                SubsScreen(vm = subsVm, onAddClick = { showAdd = true })
+                                SubsScreen(
+                                    vm = subsVm,
+                                    onAddClick = { showAdd = true },
+                                    onViewProfile = { id -> navController.navigate(Routes.profileEditor(id, edit = false)) },
+                                    onEditProfile = { id -> navController.navigate(Routes.profileEditor(id, edit = true)) }
+                                )
+                            }
+                            composable(
+                                route = Routes.PROFILE_EDITOR,
+                                enterTransition = { slideInHorizontally(subEnterSpring) { (it * 0.24f).toInt() } + fadeIn(tween(220, easing = FastOutSlowInEasing)) },
+                                exitTransition = { slideOutHorizontally(subEnterSpring) { -(it * 0.08f).toInt() } + fadeOut(tween(160)) },
+                                popEnterTransition = { slideInHorizontally(subEnterSpring) { -(it * 0.12f).toInt() } + fadeIn(tween(220)) },
+                                popExitTransition = { slideOutHorizontally(subEnterSpring) { (it * 0.25f).toInt() } + fadeOut(tween(180)) }
+                            ) { entry ->
+                                val pid = entry.arguments?.getString("id").orEmpty()
+                                val edit = entry.arguments?.getString("edit") == "true"
+                                ProfileEditorScreen(
+                                    vm = subsVm,
+                                    profileId = pid,
+                                    startEditing = edit,
+                                    onBack = { navController.popBackStack() }
+                                )
                             }
                             composable(Routes.SETTINGS) {
                                 SettingsScreen(
@@ -531,9 +562,9 @@ private fun dockSaturate(value: Float): Float =
 /**
  * 1:1 port of FlClash / prism_ui FloatingNavigationBar (NavigationDock):
  * - Floating translucent liquid-glass pill dock with layered soft drop shadows
- * - Spring-driven lens capsule that lifts, magnifies, and wobbles like jelly when sliding
- * - Dual-layer clipped tinting (unselected muted labels below, primary tinted labels inside lens)
- * - Touch spotlight glow, whole-dock press swell, and horizontal rubber-band overdrag
+ * - Unclipped floating lens capsule that lifts smoothly past the bar rim, magnifies, and wobbles like jelly
+ * - Inverse-clipped base layer (ClipOp.Difference) + forward-clipped lens layer (ClipOp.Intersect) for zero ghosting
+ * - Conflict-free raw gesture handling: instant press swell, silky drag tracking, fling prediction, and rubber-band overdrag
  */
 @Composable
 fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
@@ -563,44 +594,57 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
     val jelly = remember { Animatable(0f) }
     val touchGlow = remember { Animatable(0f) }
     var glowCenter by remember { mutableStateOf(Offset.Zero) }
-    var isDragging by remember { mutableStateOf(false) }
+    var pointerActive by remember { mutableStateOf(false) }
 
-    // Keep lens synced when selected tab changes externally
-    LaunchedEffect(tab) {
-        if (!isDragging && lensPos.targetValue != currentTab.toFloat()) {
-            lensPos.animateTo(
-                targetValue = currentTab.toFloat(),
-                animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)
-            )
-        }
-    }
+    val lensJob = remember { mutableStateOf<Job?>(null) }
+    val liftJob = remember { mutableStateOf<Job?>(null) }
+    val jellyJob = remember { mutableStateOf<Job?>(null) }
+    val swellJob = remember { mutableStateOf<Job?>(null) }
+    val stretchJob = remember { mutableStateOf<Job?>(null) }
+    val glowJob = remember { mutableStateOf<Job?>(null) }
 
-    // Drive jelly stretch/squash from lens velocity
-    val lastPos = remember { mutableFloatStateOf(lensPos.value) }
-    val lastVel = remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(lensPos.value) {
-        val v = lensPos.velocity
-        val accel = (v - lastVel.floatValue) * 60f
-        lastPos.floatValue = lensPos.value
-        lastVel.floatValue = v
-        val braking = (if (v >= 0f) -accel else accel).coerceAtLeast(0f)
-        val target = (0.18f * dockSaturate(abs(v) / 3.2f) - 0.14f * dockSaturate(braking / 26f))
-            .coerceIn(-0.16f, 0.22f)
-        if (abs(target - jelly.targetValue) > 0.008f) {
+    fun animateJellyTo(target: Float, damping: Float = 0.44f, stiffness: Float = 180f) {
+        if (abs(target - jelly.targetValue) < 0.008f) return
+        jellyJob.value?.cancel()
+        jellyJob.value = scope.launch {
             jelly.animateTo(
-                targetValue = target,
-                animationSpec = spring(dampingRatio = 0.42f, stiffness = 160f)
+                targetValue = target.coerceIn(-0.14f, 0.20f),
+                animationSpec = spring(dampingRatio = damping, stiffness = stiffness)
             )
         }
     }
 
-    val dockBg = if (isDark) Color(0xE0222630) else Color(0xEBF7F8FA)
+    // Keep lens synced when selected tab changes externally (e.g. clicking Active Node card on Home)
+    LaunchedEffect(tab) {
+        if (!pointerActive && abs(lensPos.targetValue - currentTab.toFloat()) > 0.01f) {
+            val delta = abs(currentTab.toFloat() - lensPos.value)
+            lensJob.value?.cancel()
+            lensJob.value = scope.launch {
+                lensPos.animateTo(
+                    targetValue = currentTab.toFloat(),
+                    animationSpec = spring(dampingRatio = 0.78f, stiffness = 420f)
+                )
+            }
+            if (delta >= 0.5f) {
+                jellyJob.value?.cancel()
+                jellyJob.value = scope.launch {
+                    jelly.animateTo(
+                        targetValue = (0.12f * delta.coerceAtMost(1.5f)).coerceAtMost(0.16f),
+                        animationSpec = tween(95)
+                    )
+                    jelly.animateTo(0f, spring(dampingRatio = 0.46f, stiffness = 200f))
+                }
+            }
+        }
+    }
+
+    val dockBg = if (isDark) Color(0xEB1E222B) else Color(0xF5FFFFFF)
     val dockBorder = remember(isDark) {
         Brush.verticalGradient(
             if (isDark) {
-                listOf(Color(0x47FFFFFF), Color(0x14FFFFFF), Color(0x33000000))
+                listOf(Color(0x45FFFFFF), Color(0x14FFFFFF), Color(0x30000000))
             } else {
-                listOf(Color(0xCCFFFFFF), Color(0x33FFFFFF), Color(0x1F000000))
+                listOf(Color(0xFFFFFFFF), Color(0x40FFFFFF), Color(0x16000000))
             }
         )
     }
@@ -612,39 +656,46 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
             .padding(horizontal = 21.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center
     ) {
-        val barScale = 1f + 0.032f * swell.value
+        val barScale = 1f + 0.028f * swell.value
+        // Unclipped outer dock container so lifted lens can gracefully swell past the 62dp rim
         Box(
             modifier = Modifier
                 .widthIn(max = 360.dp)
                 .fillMaxWidth()
                 .height(62.dp)
                 .graphicsLayer {
-                    scaleX = barScale * (1f + abs(stretchX.value) * 0.002f)
+                    scaleX = barScale * (1f + abs(stretchX.value) * 0.0018f)
                     scaleY = barScale
                     translationX = stretchX.value
                 }
-                .flClashShadow(cornerRadius = 31.dp, style = FlClashShadowStyle.DOCK, isDark = isDark)
-                .clip(CircleShape)
-                .background(dockBg)
-                .border(width = 1.dp, brush = dockBorder, shape = CircleShape)
         ) {
-            // Subtle touch spotlight glow inside the glass bar
-            val glowAlpha = (if (isDark) 0.12f else 0.10f) * touchGlow.value * touchGlow.value
-            if (glowAlpha > 0.002f) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val glowColor = if (isDark) Color.White else cs.primary
-                    drawCircle(
-                        brush = Brush.radialGradient(
-                            colors = listOf(glowColor.copy(alpha = glowAlpha), Color.Transparent),
-                            center = glowCenter,
-                            radius = size.height * 1.15f
-                        ),
-                        radius = size.height * 1.15f,
-                        center = glowCenter
-                    )
+            // Layer 0: Clipped liquid-glass bar backdrop + multi-layer dock drop shadow + touch spotlight
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .flClashShadow(cornerRadius = 31.dp, style = FlClashShadowStyle.DOCK, isDark = isDark)
+                    .clip(CircleShape)
+                    .background(dockBg)
+                    .border(width = 1.dp, brush = dockBorder, shape = CircleShape)
+            ) {
+                val glowAlpha = (if (isDark) 0.11f else 0.09f) * touchGlow.value * touchGlow.value
+                if (glowAlpha > 0.002f) {
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val glowColor = if (isDark) Color.White else cs.primary
+                        drawCircle(
+                            brush = Brush.radialGradient(
+                                colors = listOf(glowColor.copy(alpha = glowAlpha), Color.Transparent),
+                                center = glowCenter,
+                                radius = size.height * 1.15f
+                            ),
+                            radius = size.height * 1.15f,
+                            center = glowCenter
+                        )
+                    }
                 }
             }
 
+            // Layer 1: Unclipped interactive track, dynamic floating lens, and dual-clipped tab items
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
@@ -655,22 +706,27 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
                 val slotPx = if (tabs.isNotEmpty()) innerWidthPx / tabs.size else 1f
                 val maxOverdragPx = with(density) { 14.dp.toPx() }
                 val touchSlop = with(density) { 8.dp.toPx() }
+                val liftExpandPx = with(density) { 6.dp.toPx() }
 
-                fun lensRectPx(): Rect {
-                    val liftVal = lift.value.coerceIn(0f, 1.15f)
-                    val j = jelly.value
-                    val baseW = slotPx + with(density) { 10.dp.toPx() } * liftVal
-                    val baseH = innerHeightPx + with(density) { 10.dp.toPx() } * liftVal
-                    val w = (baseW * (1f + j)).coerceAtLeast(slotPx * 0.72f)
-                    val h = (baseH * (1f - j * 1.15f)).coerceAtLeast(innerHeightPx * 0.72f)
-                    val cx = (lensPos.value + 0.5f) * slotPx
-                    val cy = innerHeightPx * 0.5f
-                    return Rect(
-                        left = cx - w * 0.5f,
-                        top = cy - h * 0.5f,
-                        right = cx + w * 0.5f,
-                        bottom = cy + h * 0.5f
-                    )
+                val lensLift = lift.value.coerceIn(0f, 1.1f)
+                val j = jelly.value
+                val baseW = slotPx + liftExpandPx * 2f * lensLift
+                val baseH = innerHeightPx + liftExpandPx * 2f * lensLift
+                val lensW = (baseW * (1f + j)).coerceAtLeast(slotPx * 0.74f)
+                val lensH = (baseH * (1f - j * 1.1f)).coerceAtLeast(innerHeightPx * 0.74f)
+                val lensCx = (lensPos.value + 0.5f) * slotPx
+                val lensCy = innerHeightPx * 0.5f
+                val lensRect = Rect(
+                    left = lensCx - lensW * 0.5f,
+                    top = lensCy - lensH * 0.5f,
+                    right = lensCx + lensW * 0.5f,
+                    bottom = lensCy + lensH * 0.5f
+                )
+                val lensPath = remember(lensRect.left, lensRect.top, lensRect.right, lensRect.bottom) {
+                    Path().apply {
+                        val cr = lensRect.height * 0.5f
+                        addRoundRect(RoundRect(lensRect, CornerRadius(cr, cr)))
+                    }
                 }
 
                 val gestureModifier = Modifier.pointerInput(tabs.size, slotPx, innerWidthPx) {
@@ -679,60 +735,79 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
                         val startX = down.position.x
                         var dragged = false
                         var activeIdx = (startX / slotPx).toInt().coerceIn(0, tabs.lastIndex)
+                        var prevX = startX
+                        var prevTime = down.uptimeMillis
                         val tracker = VelocityTracker()
                         tracker.addPosition(down.uptimeMillis, down.position)
-                        glowCenter = down.position
-                        isDragging = false
+                        glowCenter = Offset(down.position.x + with(density) { 4.dp.toPx() }, down.position.y + with(density) { 4.dp.toPx() })
+                        pointerActive = true
 
-                        scope.launch {
-                            swell.animateTo(1f, spring(dampingRatio = 0.59f, stiffness = 311f))
+                        swellJob.value?.cancel()
+                        swellJob.value = scope.launch {
+                            swell.animateTo(1f, spring(dampingRatio = 0.62f, stiffness = 340f))
                         }
-                        scope.launch {
-                            lift.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 480f))
+                        liftJob.value?.cancel()
+                        liftJob.value = scope.launch {
+                            lift.animateTo(1f, spring(dampingRatio = 0.85f, stiffness = 520f))
                         }
-                        scope.launch {
+                        glowJob.value?.cancel()
+                        glowJob.value = scope.launch {
                             touchGlow.animateTo(1f, spring(dampingRatio = 1f, stiffness = 900f))
                         }
-                        scope.launch {
-                            lensPos.animateTo(activeIdx.toFloat(), spring(dampingRatio = 0.78f, stiffness = 460f))
+                        lensJob.value?.cancel()
+                        lensJob.value = scope.launch {
+                            lensPos.animateTo(activeIdx.toFloat(), spring(dampingRatio = 0.80f, stiffness = 480f))
+                        }
+                        if (activeIdx != currentTab) {
+                            animateJellyTo(0.12f, damping = 0.48f, stiffness = 240f)
                         }
 
-                        var lastUpTime = down.uptimeMillis
+                        var committed = false
                         while (true) {
                             val event = awaitPointerEvent()
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             if (!change.pressed) {
-                                lastUpTime = change.uptimeMillis
+                                committed = true
                                 change.consume()
                                 break
                             }
-                            tracker.addPosition(change.uptimeMillis, change.position)
-                            glowCenter = change.position
+                            val now = change.uptimeMillis
+                            val dx = change.position.x - prevX
+                            val dtSec = ((now - prevTime).coerceAtLeast(1L)) / 1000f
+                            prevX = change.position.x
+                            prevTime = now
+
+                            tracker.addPosition(now, change.position)
+                            glowCenter = Offset(change.position.x + with(density) { 4.dp.toPx() }, change.position.y + with(density) { 4.dp.toPx() })
+
                             if (!dragged && abs(change.position.x - startX) > touchSlop) {
                                 dragged = true
-                                isDragging = true
+                                lensJob.value?.cancel()
                             }
                             if (dragged) {
                                 change.consume()
                                 val rawPos = (change.position.x / slotPx) - 0.5f
                                 val bandedPos = when {
-                                    rawPos < 0f -> dockRubberBand(rawPos, 0.35f)
-                                    rawPos > tabs.lastIndex -> tabs.lastIndex + dockRubberBand(rawPos - tabs.lastIndex, 0.35f)
+                                    rawPos < 0f -> dockRubberBand(rawPos, 0.32f)
+                                    rawPos > tabs.lastIndex -> tabs.lastIndex + dockRubberBand(rawPos - tabs.lastIndex, 0.32f)
                                     else -> rawPos
                                 }
+                                // Direct snap during drag for 1:1 zero-latency finger tracking
+                                scope.launch { lensPos.snapTo(bandedPos) }
+
+                                val speedSlotsPerSec = abs(dx / slotPx) / dtSec
+                                animateJellyTo(
+                                    target = 0.18f * dockSaturate(speedSlotsPerSec / 4.5f),
+                                    damping = 0.50f,
+                                    stiffness = 220f
+                                )
+
                                 val overshoot = change.position.x - change.position.x.coerceIn(0f, innerWidthPx)
-                                scope.launch {
-                                    stretchX.animateTo(
-                                        dockRubberBand(overshoot, maxOverdragPx),
-                                        spring(dampingRatio = 0.92f, stiffness = 1200f)
-                                    )
+                                stretchJob.value?.cancel()
+                                stretchJob.value = scope.launch {
+                                    stretchX.snapTo(dockRubberBand(overshoot, maxOverdragPx))
                                 }
-                                scope.launch {
-                                    lensPos.animateTo(
-                                        bandedPos,
-                                        spring(dampingRatio = 0.90f, stiffness = 1024f)
-                                    )
-                                }
+
                                 val nextIdx = rawPos.roundToInt().coerceIn(0, tabs.lastIndex)
                                 if (nextIdx != activeIdx) {
                                     activeIdx = nextIdx
@@ -741,122 +816,131 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
                             }
                         }
 
-                        var finalIdx = activeIdx
-                        if (dragged) {
+                        var finalIdx = if (committed) activeIdx else currentTab
+                        if (committed && dragged) {
                             val vx = tracker.calculateVelocity().x
-                            val projected = (lensPos.targetValue + (vx / slotPx) * 0.1f)
+                            finalIdx = (lensPos.value + (vx / slotPx) * 0.09f)
                                 .roundToInt()
                                 .coerceIn((activeIdx - 1).coerceAtLeast(0), (activeIdx + 1).coerceAtMost(tabs.lastIndex))
-                            finalIdx = projected
                         }
 
-                        isDragging = false
-                        if (finalIdx != currentTab) {
+                        pointerActive = false
+                        if (committed && finalIdx != currentTab) {
                             view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                             currentOnSelect(finalIdx)
                         }
 
-                        scope.launch {
-                            lensPos.animateTo(finalIdx.toFloat(), spring(dampingRatio = 0.78f, stiffness = 420f))
-                            lift.animateTo(0f, spring(dampingRatio = 0.85f, stiffness = 380f))
+                        // Parallel smooth settle: travel spring + crisp jelly bounce + quick non-sticky drop
+                        lensJob.value?.cancel()
+                        lensJob.value = scope.launch {
+                            lensPos.animateTo(finalIdx.toFloat(), spring(dampingRatio = 0.76f, stiffness = 440f))
                         }
-                        scope.launch {
-                            swell.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 311f))
+                        jellyJob.value?.cancel()
+                        jellyJob.value = scope.launch {
+                            jelly.animateTo(0f, spring(dampingRatio = 0.44f, stiffness = 200f))
                         }
-                        scope.launch {
-                            stretchX.animateTo(0f, spring(dampingRatio = 0.6f, stiffness = 311f))
+                        liftJob.value?.cancel()
+                        liftJob.value = scope.launch {
+                            if (!dragged) delay(70L)
+                            lift.animateTo(0f, spring(dampingRatio = 0.86f, stiffness = 420f))
                         }
-                        scope.launch {
-                            touchGlow.animateTo(0f, tween(380))
+                        swellJob.value?.cancel()
+                        swellJob.value = scope.launch {
+                            swell.animateTo(0f, spring(dampingRatio = 0.65f, stiffness = 340f))
+                        }
+                        stretchJob.value?.cancel()
+                        stretchJob.value = scope.launch {
+                            stretchX.animateTo(0f, spring(dampingRatio = 0.62f, stiffness = 340f))
+                        }
+                        glowJob.value?.cancel()
+                        glowJob.value = scope.launch {
+                            touchGlow.animateTo(0f, tween(340))
                         }
                     }
                 }
 
-                // Dynamic Lens Capsule (resting soft pill -> lifted crystal glass droplet)
-                val rect = lensRectPx()
-                val lensLift = lift.value.coerceIn(0f, 1f)
-                val restLensColor = if (isDark) Color(0xCC0D1016) else Color(0xFFE4E7EE)
-                val liftedLensColor = if (isDark) Color(0x66FFFFFF) else Color(0xD8FFFFFF)
-                val lensFill = lerp(restLensColor, liftedLensColor, lensLift * 0.42f)
+                // Lens styling: soft elevated platter at rest -> translucent crystal droplet when lifted
+                val clampedLift = lensLift.coerceIn(0f, 1f)
+                val restLensColor = if (isDark) Color(0xFF2D3342) else Color(0xFFEAEEF6)
+                val liftedLensColor = if (isDark) Color(0x47FFFFFF) else Color(0xCCFFFFFF)
+                val lensFill = lerp(restLensColor, liftedLensColor, clampedLift * 0.68f)
                 val lensBorderBrush = Brush.verticalGradient(
                     listOf(
-                        Color.White.copy(alpha = lerp(if (isDark) 0.08f else 0.55f, 0.90f, lensLift)),
-                        Color.White.copy(alpha = lerp(0.02f, 0.25f, lensLift)),
-                        Color.Black.copy(alpha = lerp(0.02f, 0.14f, lensLift))
+                        Color.White.copy(alpha = lerp(if (isDark) 0.14f else 0.75f, 0.95f, clampedLift)),
+                        Color.White.copy(alpha = lerp(0.03f, 0.28f, clampedLift)),
+                        Color.Black.copy(alpha = lerp(if (isDark) 0.16f else 0.04f, 0.14f, clampedLift))
                     )
                 )
-
-                val lensClipShape = remember(rect.left, rect.top, rect.right, rect.bottom) {
-                    GenericShape { _, _ ->
-                        val cr = rect.height * 0.5f
-                        addRoundRect(RoundRect(rect, CornerRadius(cr, cr)))
-                    }
-                }
 
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
                         .then(gestureModifier)
                 ) {
-                    // 1. Sliding Lens Background
+                    // 1a. Dynamic Sliding Lens Background (unclipped so it swells past dock edges)
                     Canvas(modifier = Modifier.fillMaxSize()) {
-                        val cr = rect.height * 0.5f
+                        val cr = lensRect.height * 0.5f
                         val corner = CornerRadius(cr, cr)
-                        if (lensLift > 0.05f) {
+                        if (clampedLift > 0.04f) {
                             drawRoundRect(
-                                color = Color.Black.copy(alpha = (if (isDark) 0.28f else 0.08f) * lensLift),
-                                topLeft = Offset(rect.left, rect.top + 4.dp.toPx() * lensLift),
-                                size = Size(rect.width, rect.height),
+                                color = Color.Black.copy(alpha = (if (isDark) 0.30f else 0.10f) * clampedLift),
+                                topLeft = Offset(lensRect.left, lensRect.top + 5.dp.toPx() * clampedLift),
+                                size = Size(lensRect.width, lensRect.height),
                                 cornerRadius = corner
                             )
                         }
                         drawRoundRect(
                             color = lensFill,
-                            topLeft = Offset(rect.left, rect.top),
-                            size = Size(rect.width, rect.height),
+                            topLeft = Offset(lensRect.left, lensRect.top),
+                            size = Size(lensRect.width, lensRect.height),
                             cornerRadius = corner
                         )
                         drawRoundRect(
                             brush = lensBorderBrush,
-                            topLeft = Offset(rect.left, rect.top),
-                            size = Size(rect.width, rect.height),
+                            topLeft = Offset(lensRect.left, lensRect.top),
+                            size = Size(lensRect.width, lensRect.height),
                             cornerRadius = corner,
                             style = androidx.compose.ui.graphics.drawscope.Stroke(
-                                width = lerp(0.6.dp.toPx(), 1.2.dp.toPx(), lensLift)
+                                width = lerp(0.75.dp.toPx(), 1.25.dp.toPx(), clampedLift)
                             )
                         )
                     }
 
-                    // 2. Base layer: muted icons + labels with semantic click targets (for TalkBack & tests)
-                    Row(modifier = Modifier.fillMaxSize()) {
+                    // 1b. Base muted layer with INVERSE clip (punches out lens area -> zero ghosting)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .drawWithContent {
+                                clipPath(lensPath, clipOp = ClipOp.Difference) {
+                                    this@drawWithContent.drawContent()
+                                }
+                            }
+                    ) {
                         tabs.forEachIndexed { idx, spec ->
-                            val selected = idx == currentTab
+                            val isSelected = idx == currentTab
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
                                     .fillMaxHeight()
                                     .semantics(mergeDescendants = true) {
                                         role = Role.Tab
-                                        this.selected = selected
-                                    }
-                                    .clickable(
-                                        interactionSource = remember { MutableInteractionSource() },
-                                        indication = null,
-                                        onClick = {
+                                        selected = isSelected
+                                        onClick {
                                             if (idx != currentTab) {
                                                 view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                                                 currentOnSelect(idx)
                                             }
+                                            true
                                         }
-                                    ),
+                                    },
                                 horizontalAlignment = Alignment.CenterHorizontally,
                                 verticalArrangement = Arrangement.Center
                             ) {
                                 Icon(
-                                    imageVector = if (selected) spec.selectedIcon else spec.unselectedIcon,
+                                    imageVector = spec.selectedIcon,
                                     contentDescription = spec.label,
                                     tint = cs.onSurfaceVariant,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
                                 Spacer(Modifier.height(1.dp))
                                 Text(
@@ -871,15 +955,19 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
                         }
                     }
 
-                    // 3. Clipped magnified primary-tinted lens overlay (no duplicate semantics)
+                    // 1c. Magnified primary-tinted lens overlay (FORWARD clipped to lens capsule)
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
-                            .clip(lensClipShape)
                             .clearAndSetSemantics {}
+                            .drawWithContent {
+                                clipPath(lensPath, clipOp = ClipOp.Intersect) {
+                                    this@drawWithContent.drawContent()
+                                }
+                            }
                     ) {
                         tabs.forEach { spec ->
-                            val magScale = 1f + 0.12f * lensLift
+                            val magScale = 1f + 0.13f * clampedLift
                             Column(
                                 modifier = Modifier
                                     .weight(1f)
@@ -895,7 +983,7 @@ fun ExpressiveNavBar(tab: Int, onSelect: (Int) -> Unit) {
                                     imageVector = spec.selectedIcon,
                                     contentDescription = null,
                                     tint = cs.primary,
-                                    modifier = Modifier.size(22.dp)
+                                    modifier = Modifier.size(24.dp)
                                 )
                                 Spacer(Modifier.height(1.dp))
                                 Text(

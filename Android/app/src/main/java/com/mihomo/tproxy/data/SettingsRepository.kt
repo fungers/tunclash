@@ -77,8 +77,10 @@ class SettingsRepository(
         }
         _secret.value = sec
         _settings.value = decodeSettings(prefs[KEY_SETTINGS].orEmpty(), sec)
-        _profiles.value = decodeProfiles(prefs[KEY_PROFILES].orEmpty())
-        _activeId.value = prefs[KEY_ACTIVE].orEmpty()
+        val loadedProfiles = decodeProfiles(prefs[KEY_PROFILES].orEmpty())
+        _profiles.value = loadedProfiles
+        val storedActive = prefs[KEY_ACTIVE].orEmpty()
+        _activeId.value = if (loadedProfiles.any { it.id == storedActive }) storedActive else ""
         _paused.value = prefs[KEY_PAUSED] ?: false
         _trafficTotals.value = (prefs[KEY_UP_TOTAL] ?: 0L).coerceAtLeast(0L) to
             (prefs[KEY_DOWN_TOTAL] ?: 0L).coerceAtLeast(0L)
@@ -230,7 +232,6 @@ class SettingsRepository(
                 } ?: emptySet(),
                 adBlock = j.optBoolean("adBlock", false),
                 adUpdateHours = j.optInt("adUpdateHours", 24),
-                mergeFilter = j.optString("mergeFilter", ""),
                 skipTlsVerify = j.optBoolean("skipTlsVerify", false),
                 notifyNetworkSwitch = j.optBoolean("notifyNetworkSwitch", true),
                 adSources = j.optJSONArray("adSources")?.let { a ->
@@ -276,7 +277,6 @@ class SettingsRepository(
             j.put("perAppPackages", JSONArray(v.perAppPackages.toList()))
             j.put("adBlock", v.adBlock)
             j.put("adUpdateHours", v.adUpdateHours)
-            j.put("mergeFilter", v.mergeFilter)
             j.put("skipTlsVerify", v.skipTlsVerify)
             j.put("notifyNetworkSwitch", v.notifyNetworkSwitch)
             j.put("adSources", JSONArray().apply {
@@ -305,10 +305,12 @@ class SettingsRepository(
             return (0 until arr.length()).mapNotNull { i ->
                 runCatching {
                     val o = arr.getJSONObject(i)
+                    val kind = o.optString("kind")
+                    if (kind == "merge") return@mapNotNull null
                     Profile(
                         id = o.optString("id"),
                         name = o.optString("name"),
-                        kind = o.optString("kind"),
+                        kind = kind,
                         url = o.optString("url", ""),
                         content = o.optString("content", ""),
                         updatedAt = o.optLong("updatedAt", 0),

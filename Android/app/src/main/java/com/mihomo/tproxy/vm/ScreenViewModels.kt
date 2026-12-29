@@ -58,7 +58,7 @@ class HomeViewModel(
     fun retryRoot() = coreRepo.retryRoot()
     fun resetTrafficTotals() = coreRepo.resetTrafficTotals()
     fun dismissNetworkEvent() = coreRepo.dismissNetworkEvent()
-    fun checkOutboundIp() = coreRepo.checkOutboundIp()
+    fun checkOutboundIp(force: Boolean = false) = coreRepo.checkOutboundIp(force = force)
     fun emitMessage(msg: String) = coreRepo.emitMessage(msg)
 }
 
@@ -147,7 +147,6 @@ class SubsViewModel(
                 val failures = summary.failures
                 val detail = failures.joinToString("；") { "${it.name}: ${it.error}" }
                 val summaryText = "订阅更新完成：成功 $ok，失败 ${failures.size}" +
-                    (if (summary.mergeUpdated) "，聚合已同步" else "") +
                     (if (detail.isNotBlank()) "；$detail" else "")
                 if (ok > 0 && settingsRepo.activeId.value.isNotBlank()) {
                     val saved = coreRepo.applySettingsSuspend(settingsRepo.settings.value)
@@ -163,23 +162,57 @@ class SubsViewModel(
         }
     }
 
-    fun mergeAll() {
+    fun composedConfigFor(id: String): String =
+        profileRepo.composeProfilePreview(id).orEmpty()
+
+    fun saveProfileEdit(
+        id: String,
+        name: String,
+        url: String,
+        content: String,
+        done: (Boolean, String) -> Unit = { _, _ -> }
+    ) {
         viewModelScope.launch(Dispatchers.IO) {
             _busy.value = true
             try {
-                val r = profileRepo.mergeAll()
+                val previousProfiles = settingsRepo.profiles.value
+                val r = profileRepo.saveProfileConfig(id, name, url, content)
                 if (r.isFailure) {
-                    coreRepo.emitMessage(r.exceptionOrNull()?.message ?: "没有可整合的订阅")
-                } else {
-                    val (p, sourcesCount) = r.getOrThrow()
-                    coreRepo.activateProfile(p.id)
-                    coreRepo.emitMessage("整合完成：$sourcesCount 个订阅，去重后 ${p.nodeCount} 个节点")
+                    val msg = r.exceptionOrNull()?.message ?: "保存失败"
+                    coreRepo.emitMessage(msg)
+                    launch(Dispatchers.Main) { done(false, msg) }
+                    return@launch
                 }
+                val updated = r.getOrThrow()
+                val isActive = settingsRepo.activeId.value == id
+                if (isActive) {
+                    if (coreRepo.coreState.value.coreRunning) {
+                        val applied = coreRepo.applySettingsSuspend(settingsRepo.settings.value)
+                        if (!applied) {
+                            settingsRepo.replaceProfiles(previousProfiles)
+                            val err = "配置校验或重载未通过，已恢复修改前配置"
+                            coreRepo.emitMessage(err)
+                            launch(Dispatchers.Main) { done(false, err) }
+                            return@launch
+                        }
+                    } else {
+                        coreRepo.refreshOfflineProxies(preserveDelays = false)
+                    }
+                }
+                val okMsg = if (isActive && coreRepo.coreState.value.coreRunning) {
+                    "配置已保存并热重载 · ${updated.nodeCount} 节点"
+                } else {
+                    "配置已保存 · ${updated.nodeCount} 节点"
+                }
+                coreRepo.emitMessage(okMsg)
+                launch(Dispatchers.Main) { done(true, okMsg) }
             } finally {
                 _busy.value = false
             }
         }
     }
+
+    fun emitMessage(msg: String) = coreRepo.emitMessage(msg)
 
     fun activate(id: String) = coreRepo.activateProfile(id)
 
@@ -282,7 +315,7 @@ class TestViewModel(private val coreRepo: CoreRepository) : ViewModel() {
     val outboundIpState: StateFlow<OutboundIpState> = coreRepo.outboundIpState
     val coreState: StateFlow<CoreUiState> = coreRepo.coreState
     fun testPlatforms() = coreRepo.testPlatforms()
-    fun checkOutboundIp() = coreRepo.checkOutboundIp()
+    fun checkOutboundIp(force: Boolean = false) = coreRepo.checkOutboundIp(force = force)
     fun emitMessage(msg: String) = coreRepo.emitMessage(msg)
 }
 

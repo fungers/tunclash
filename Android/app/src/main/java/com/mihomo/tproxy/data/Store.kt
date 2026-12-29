@@ -51,7 +51,6 @@ class Store(ctx: Context) {
                     } ?: emptySet(),
                     adBlock = j.optBoolean("adBlock", false),
                     adUpdateHours = j.optInt("adUpdateHours", 24),
-                    mergeFilter = j.optString("mergeFilter", ""),
                     skipTlsVerify = j.optBoolean("skipTlsVerify", false),
                     adSources = j.optJSONArray("adSources")?.let { a ->
                         (0 until a.length()).mapNotNull { i ->
@@ -90,7 +89,6 @@ class Store(ctx: Context) {
                 j.put("perAppPackages", JSONArray(normalized.perAppPackages.toList()))
                 j.put("adBlock", normalized.adBlock)
                 j.put("adUpdateHours", normalized.adUpdateHours)
-                j.put("mergeFilter", normalized.mergeFilter)
                 j.put("skipTlsVerify", normalized.skipTlsVerify)
                 j.put("adSources", JSONArray().apply {
                     normalized.adSources.forEach { s ->

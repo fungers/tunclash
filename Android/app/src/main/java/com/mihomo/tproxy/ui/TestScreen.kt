@@ -94,7 +94,7 @@ fun TestScreen(vm: TestViewModel, onBack: () -> Unit) {
             coreRunning = state.coreRunning,
             onRefresh = {
                 view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
-                vm.checkOutboundIp()
+                vm.checkOutboundIp(force = true)
             },
             onCopyIp = { ip ->
                 val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
@@ -138,7 +138,7 @@ fun TestScreen(vm: TestViewModel, onBack: () -> Unit) {
                     onClick = {
                         view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                         vm.testPlatforms()
-                        vm.checkOutboundIp()
+                        vm.checkOutboundIp(force = true)
                     },
                     enabled = state.coreRunning && !testing,
                     shape = CircleShape,
@@ -200,32 +200,25 @@ internal fun OutboundIpCard(
                 .padding(horizontal = 14.dp, vertical = 12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            if (ipState.loading && ipState.countryCode.isBlank()) {
-                Box(
-                    modifier = Modifier
-                        .size(42.dp)
-                        .clip(RoundedCornerShape(15.dp))
-                        .background(cs.surfaceContainerHigh),
-                    contentAlignment = Alignment.Center
-                ) {
-                    ExpressiveLoadingIndicator(modifier = Modifier.size(18.dp), color = cs.primary)
-                }
-            } else {
-                RegionFlagAvatar(
-                    code = ipState.countryCode.ifBlank { "NET" },
-                    selected = usingProxy && ipState.countryCode.isNotBlank(),
-                    size = 42.dp
-                )
-            }
+            val awaitingIp = ipState.loading && ipState.ip.isBlank()
+            val failedNoIp = !ipState.loading && ipState.error.isNotBlank() && ipState.ip.isBlank()
+            FlClashFlagGlobeBadge(
+                code = ipState.countryCode,
+                size = 44.dp,
+                loading = ipState.loading,
+                failed = failedNoIp,
+                active = usingProxy && ipState.countryCode.isNotBlank(),
+                onClick = onRefresh
+            )
             Spacer(Modifier.width(12.dp))
             Column(
                 modifier = Modifier
                     .weight(1f)
                     .then(
-                        if (ipState.ip.isNotBlank()) {
-                            Modifier.clickable { onCopyIp(ipState.ip) }
-                        } else {
-                            Modifier
+                        when {
+                            ipState.ip.isNotBlank() -> Modifier.clickable { onCopyIp(ipState.ip) }
+                            failedNoIp || !ipState.loading -> Modifier.clickable { onRefresh() }
+                            else -> Modifier
                         }
                     )
             ) {
@@ -243,21 +236,28 @@ internal fun OutboundIpCard(
                     )
                 }
                 Spacer(Modifier.height(2.dp))
-                Text(
-                    text = when {
-                        ipState.loading && ipState.ip.isBlank() -> "正在获取当前 IP…"
-                        ipState.error.isNotBlank() -> ipState.error
-                        ipState.ip.isBlank() -> "点击右侧刷新获取 IP"
-                        else -> ipState.ip
-                    },
-                    style = MaterialTheme.typography.titleMedium.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = cs.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
+                if (awaitingIp) {
+                    FlClashSkeletonText(
+                        width = 132.dp,
+                        height = 16.dp,
+                        lineHeight = 22.dp
+                    )
+                } else {
+                    Text(
+                        text = when {
+                            failedNoIp -> ipState.error
+                            ipState.ip.isBlank() -> "点击右侧刷新获取 IP"
+                            else -> ipState.ip
+                        },
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (failedNoIp) cs.error else cs.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
                 if (locText.isNotBlank() || ispText.isNotBlank()) {
                     Text(
                         text = listOf(locText, ispText).filter { it.isNotBlank() }.joinToString(" · "),

@@ -608,18 +608,6 @@ object ConfigComposer {
         return header(s, uplinkInterface) + "\n" + stripped + "\n"
     }
 
-    /** Merge every source into one deduplicated config with region groups. */
-    fun merge(sources: List<String>, s: ProxySettings, uplinkInterface: String = ""): String {
-        val keys = s.mergeFilter.split(",", "，", " ", "\n")
-            .map { it.trim() }
-            .filter { it.isNotBlank() }
-        val all = sources.filter { it.isNotBlank() }
-            .flatMap { nodesOf(ShareLinks.expand(it)) }
-            .filterNot { isJunkNode(it.name) }
-            .filterNot { node -> keys.any { node.name.contains(it, ignoreCase = true) } }
-        return buildConfig(all, s, uplinkInterface)
-    }
-
     // ---------------------------------------------------------------- offline preview & probe config
 
     private val UDP_DEFAULT_PROTOCOLS = setOf("hysteria", "hysteria2", "hy2", "tuic", "wireguard")

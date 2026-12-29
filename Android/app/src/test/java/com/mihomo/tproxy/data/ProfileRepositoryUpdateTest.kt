@@ -139,6 +139,37 @@ class ProfileRepositoryUpdateTest {
 
         val profiles = listOf(Profile("id", "name", "url", "u", "content", 12, 1, 2, 3, 4, 5))
         assertEquals(profiles, SettingsRepository.decodeProfiles(SettingsRepository.encodeProfiles(profiles)))
+
+        // Legacy merge profiles are dropped cleanly on decode
+        val withLegacyMerge = """[{"id":"m1","name":"聚合节点","kind":"merge"},{"id":"p1","name":"Sub","kind":"url","url":"https://a","content":"proxies:"}]"""
+        val decodedProfiles = SettingsRepository.decodeProfiles(withLegacyMerge)
+        assertEquals(1, decodedProfiles.size)
+        assertEquals("p1", decodedProfiles.single().id)
+    }
+
+    @Test
+    fun saveProfileConfigValidatesAndUpdatesNodeCount() {
+        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        try {
+            val (settings, repo) = repository(scope) { _, _, _ -> SubResult("") }
+            val yaml1 = "proxies:\n  - {name: HK, type: ss, server: s, port: 1, cipher: aes-128-gcm, password: p}"
+            val yaml2 = yaml1 + "\n  - {name: JP, type: ss, server: s2, port: 2, cipher: aes-128-gcm, password: p}"
+            settings.upsertProfile(Profile("p1", "Airport", "url", "https://example.com/sub", yaml1, nodeCount = 1))
+
+            assertTrue(repo.saveProfileConfig("p1", "  ", "https://example.com/sub", yaml2).isFailure)
+            assertTrue(repo.saveProfileConfig("p1", "Airport", "ftp://bad", yaml2).isFailure)
+            assertTrue(repo.saveProfileConfig("p1", "Airport", "https://example.com/sub", "just plain text").isFailure)
+
+            val saved = repo.saveProfileConfig("p1", "Airport Edited", "https://example.com/sub2", yaml2)
+            assertTrue(saved.isSuccess)
+            val updated = saved.getOrThrow()
+            assertEquals("Airport Edited", updated.name)
+            assertEquals("https://example.com/sub2", updated.url)
+            assertEquals(2, updated.nodeCount)
+            assertEquals(yaml2, settings.profile("p1")?.content)
+        } finally {
+            scope.cancel()
+        }
     }
 
     @Test

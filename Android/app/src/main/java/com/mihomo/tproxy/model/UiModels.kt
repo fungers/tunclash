@@ -168,7 +168,8 @@ data class OutboundIpState(
     val isp: String = "",
     val asn: String = "",
     val viaProxy: Boolean = false,
-    val error: String = ""
+    val error: String = "",
+    val enriching: Boolean = false
 )
 
 data class UpdateUiState(
