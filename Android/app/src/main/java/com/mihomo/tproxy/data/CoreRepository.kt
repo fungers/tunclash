@@ -41,6 +41,9 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -196,7 +199,6 @@ class CoreRepository(
 
     private var trafficJob: Job? = null
     private var logJob: Job? = null
-    private var logFlushJob: Job? = null
     private var pollJob: Job? = null
     private var ipCheckJob: Job? = null
     private var speedTestJob: Job? = null
@@ -236,7 +238,7 @@ class CoreRepository(
             if (_coreState.value.ready) {
                 scope.launch {
                     if (_coreState.value.rootOk) {
-                        refreshStatus(light = true)
+                        refreshStatus(light = _coreState.value.coreRunning)
                         startPolling()
                         if (_coreState.value.coreRunning) startStreams()
                     }
@@ -259,7 +261,6 @@ class CoreRepository(
         pollJob?.cancel(); pollJob = null
         trafficJob?.cancel(); trafficJob = null
         logJob?.cancel(); logJob = null
-        logFlushJob?.cancel(); logFlushJob = null
     }
 
     private fun persistTrafficNow() {
@@ -523,7 +524,12 @@ class CoreRepository(
     fun refreshStatus(light: Boolean = false) {
         val apiVersion = api.version()
         val running = apiVersion != null || core.status()
-        val version = apiVersion ?: (if (running) api.version() ?: "" else "")
+        val previous = _coreState.value
+        val version = when {
+            apiVersion != null -> apiVersion.removePrefix("v")
+            light && !previous.coreRunning && !running && previous.version.isNotBlank() -> previous.version
+            else -> core.binaryVersion() ?: core.installedVersion().removePrefix("v")
+        }
         val savedMode = settingsRepo.settings.value.mode
         val liveConfig = if (running) api.configs() else null
         val coreMode = liveConfig?.optString("mode") ?: savedMode
@@ -531,9 +537,9 @@ class CoreRepository(
         if (settingsRepo.paused.value != paused) {
             settingsRepo.setPaused(paused)
         }
-        val previous = _coreState.value
         val wasRunning = previous.coreRunning
-        if (wasRunning && !running && !expectingStop) {
+        if (running && !wasRunning) HandoffNotifier.clearStoppedAlert(app)
+        if (wasRunning && !running && !expectingStop && !core.wasStoppedManually()) {
             // The TUN device disappears with the process, but its policy rules do not.
             // Left alone they blackhole every packet, so restore direct networking.
             core.cleanupStaleRouting()
@@ -548,7 +554,6 @@ class CoreRepository(
         if (!running) {
             trafficJob?.cancel(); trafficJob = null
             logJob?.cancel(); logJob = null
-            logFlushJob?.cancel(); logFlushJob = null
             _trafficState.update { it.copy(upSpeed = 0L, downSpeed = 0L) }
             _connectionsState.value = ConnectionsUiState()
         }
@@ -666,9 +671,13 @@ class CoreRepository(
     }
 
     /** Must be called while holding [engineMutex]. */
-    private suspend fun startEngineLocked(): Boolean {
+    private suspend fun startEngineLocked(upgradeBundle: Boolean = true): Boolean {
         if (api.version() == null && !core.status()) {
             cancelOfflineProbeLocked()
+            if (upgradeBundle && !core.upgradePreviousBundle()) {
+                emitMessage("内置内核升级失败，请检查存储空间和 Root 权限")
+                return false
+            }
             val uplink = currentValidUplink()
             val yaml = profileRepo.composeActive(::resolveUids, uplinkInterface = uplink)
             if (!writeValidated(yaml)) return false
@@ -677,12 +686,13 @@ class CoreRepository(
                 emitMessage("启动失败: " + r.message)
                 return false
             }
-            var ok = false
+            var liveVersion: String? = null
             for (i in 0 until 40) {
-                if (api.version() != null) { ok = true; break }
+                liveVersion = api.version()
+                if (liveVersion != null) break
                 delay(120)
             }
-            if (!ok) {
+            if (liveVersion == null) {
                 emitMessage("内核未响应，请查看日志")
                 // It may have created the TUN and rules before failing to answer; stop
                 // so the device keeps working on direct networking.
@@ -692,6 +702,7 @@ class CoreRepository(
             }
             settingsRepo.setPaused(false)
             core.clearPauseFlag()
+            HandoffNotifier.clearStoppedAlert(app)
             // Bind the live uplink before anything dials; see ensureUplinkBound().
             bindPhysicalUplink()
             lastHandledInterface = NetworkRecovery.currentUplinkInterface(app)
@@ -700,7 +711,13 @@ class CoreRepository(
             api.setMode(mode)
             // 先发布运行状态，再探测出口，避免启动时沿用直连 IP 和国旗。
             _coreState.update {
-                it.copy(coreRunning = true, startedAt = System.currentTimeMillis(), paused = false, mode = mode)
+                it.copy(
+                    coreRunning = true,
+                    startedAt = System.currentTimeMillis(),
+                    paused = false,
+                    mode = mode,
+                    version = liveVersion.removePrefix("v")
+                )
             }
             lastIpNodeKey = ""
             checkOutboundIp(delayMs = 80L, reset = true)
@@ -1913,7 +1930,7 @@ class CoreRepository(
                 emitMessage("检查失败：无法访问 GitHub（可先开启代理再试）")
                 return@launch
             }
-            val current = core.installedVersion().ifBlank { core.bundledVersion() }
+            val current = core.binaryVersion() ?: core.installedVersion().ifBlank { core.bundledVersion() }
             if (CoreUpdater.isNewer(rel.version, current)) {
                 _updateState.update { it.copy(coreUpdateVersion = rel.version, coreUpdateUrl = rel.url, coreUpdateSize = rel.size) }
                 emitMessage("发现新内核 ${rel.version}")
@@ -1966,7 +1983,7 @@ class CoreRepository(
                         return@withLock
                     }
                     val expected = version.removePrefix("v")
-                    if (startEngineLocked() && core.binaryVersion() == expected) {
+                    if (startEngineLocked(upgradeBundle = false) && core.binaryVersion() == expected) {
                         core.clearBackup()
                         _updateState.update { it.copy(coreUpdateVersion = "", coreUpdateUrl = "", coreUpdateSize = 0L) }
                         emitMessage("内核已更新到 $version")
@@ -1974,7 +1991,7 @@ class CoreRepository(
                         emitMessage("新内核启动失败，正在回滚…")
                         expectingStop = true
                         val rollbackStopped = try { stopEngineAndWait() } finally { expectingStop = false }
-                        if (rollbackStopped && startEngineLocked()) {
+                        if (rollbackStopped && startEngineLocked(upgradeBundle = false)) {
                             emitMessage("已回滚到上一个可用内核")
                         } else {
                             emitMessage("回滚后仍启动失败，请在设置里重新安装内核")
@@ -2100,46 +2117,50 @@ class CoreRepository(
                 }
             }
         }
-        if (logFlushJob?.isActive != true) {
-            logFlushJob = scope.launch {
-                while (isActive && isForeground) {
-                    delay(150)
-                    if (logDirty) {
-                        val snapshot = synchronized(logBufferLock) {
-                            logDirty = false
-                            logRingBuffer.toList()
-                        }
-                        _logsState.value = snapshot
-                    }
+        if (logJob?.isActive != true) {
+            logJob = scope.launch {
+                _logsState.subscriptionCount.map { it > 0 }.distinctUntilChanged().collectLatest { visible ->
+                    if (visible) collectLogs()
                 }
             }
         }
-        if (logJob?.isActive != true) {
-            logJob = scope.launch {
-                val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
-                while (isActive && isForeground) {
-                    if (api.version() != null) {
-                        api.stream("/logs?level=" + settingsRepo.settings.value.logLevel) { line ->
-                            if (!isForeground) return@stream false
-                            runCatching {
-                                val o = JSONObject(line)
-                                val payload = o.optString("payload")
-                                val level = o.optString("type", "info").lowercase(Locale.US)
-                                if (payload.isNotBlank()) {
-                                    val entry = "${timeFmt.format(Date())}|$level|$payload"
-                                    synchronized(logBufferLock) {
-                                        if (logRingBuffer.size >= 400) logRingBuffer.removeFirst()
-                                        logRingBuffer.addLast(entry)
-                                        logDirty = true
-                                    }
-                                }
-                            }
-                            isForeground
-                        }
+    }
+
+    private suspend fun collectLogs() = kotlinx.coroutines.coroutineScope {
+        launch {
+            while (isActive && isForeground) {
+                delay(150)
+                if (logDirty) {
+                    val snapshot = synchronized(logBufferLock) {
+                        logDirty = false
+                        logRingBuffer.toList()
                     }
-                    delay(1500)
+                    _logsState.value = snapshot
                 }
             }
+        }
+        val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
+        while (isActive && isForeground) {
+            if (api.version() != null) {
+                api.stream("/logs?level=" + settingsRepo.settings.value.logLevel) { line ->
+                    if (!isForeground) return@stream false
+                    runCatching {
+                        val o = JSONObject(line)
+                        val payload = o.optString("payload")
+                        val level = o.optString("type", "info").lowercase(Locale.US)
+                        if (payload.isNotBlank()) {
+                            val entry = "${timeFmt.format(Date())}|$level|$payload"
+                            synchronized(logBufferLock) {
+                                if (logRingBuffer.size >= 400) logRingBuffer.removeFirst()
+                                logRingBuffer.addLast(entry)
+                                logDirty = true
+                            }
+                        }
+                    }
+                    isForeground
+                }
+            }
+            delay(1500)
         }
     }
 

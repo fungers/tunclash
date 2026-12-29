@@ -30,7 +30,7 @@ class CoreManager(private val ctx: Context) {
         const val VERSION_PREV = "$DIR/.version.prev"
 
         /** Last resort only: the real number is read from the binary or assets/core.version. */
-        const val BUNDLED_FALLBACK = "1.19.35"
+        const val BUNDLED_FALLBACK = "1.19.36"
 
         const val BOOT_SCRIPT = "/data/adb/service.d/99-mihomo-tproxy.sh"
 
@@ -49,6 +49,16 @@ class CoreManager(private val ctx: Context) {
     fun installedVersion(): String {
         val r = RootShell.exec("cat $DIR/.version 2>/dev/null", 8)
         return r.out.trim()
+    }
+
+    fun wasStoppedManually(): Boolean = RootShell.exec("test -f $DIR/run/clean_stop", 5).ok
+
+    /** 仅迁移上一版内置内核，沿用在线更新的架构、版本校验和回滚流程。 */
+    fun upgradePreviousBundle(): Boolean {
+        if (installedVersion().removePrefix("v") != "1.19.35" || binaryVersion() != "1.19.35") return true
+        return runCatching {
+            withBundledCore { installBinaryStream(it, bundledVersion()) }
+        }.getOrDefault(false)
     }
 
     /**
@@ -72,7 +82,7 @@ class CoreManager(private val ctx: Context) {
         if (!ensureDirs()) return Result.failure(Exception("无法创建运行时目录"))
         if (!binaryExists()) {
             onStep("写入 mihomo 内核 (arm64)")
-            if (!pushAssetGz("mihomo", "$DIR/bin/mihomo", 0b111101101)) return Result.failure(Exception("内核安装失败"))
+            if (!pushBundledCore("$DIR/bin/mihomo", 0b111101101)) return Result.failure(Exception("内核安装失败"))
         }
         onStep("写入 geo 数据库")
         pushAssetRaw("geoip.metadb", "$DIR/data/geoip.metadb", 0b110100100)
@@ -112,16 +122,14 @@ class CoreManager(private val ctx: Context) {
      * so validation and I/O failures leave the installed core untouched.
      */
     fun installBinaryGzFile(gzFile: File, version: String): Boolean = runCatching {
-        gzFile.inputStream().use { installBinaryGzStream(it, version) }
+        gzFile.inputStream().use { gz -> GZIPInputStream(gz).use { installBinaryStream(it, version) } }
     }.getOrDefault(false)
 
-    private fun installBinaryGzStream(gzStream: InputStream, version: String): Boolean {
+    private fun installBinaryStream(input: InputStream, version: String): Boolean {
         val candidate = File(stage, "core.update")
         try {
             val extracted = runCatching {
-                GZIPInputStream(gzStream).use { input ->
-                    candidate.outputStream().use { output -> input.copyTo(output) }
-                }
+                candidate.outputStream().use { output -> input.copyTo(output) }
                 true
             }.getOrDefault(false)
             if (!extracted || candidate.length() < 1_000_000L) return false
@@ -391,18 +399,20 @@ class CoreManager(private val ctx: Context) {
      * put "mihomo.gz" in src/main/assets. Try the gz spelling first and fall
      * back to the raw one instead of depending on aapt's behaviour.
      */
-    private fun pushAssetGz(name: String, dest: String, mode: Int): Boolean {
+    private fun withBundledCore(block: (InputStream) -> Boolean): Boolean {
+        val gz = runCatching { ctx.assets.open("mihomo.gz") }.getOrNull()
+        if (gz == null) return ctx.assets.open("mihomo").use(block)
+        return gz.use { GZIPInputStream(it).use(block) }
+    }
+
+    private fun pushBundledCore(dest: String, mode: Int): Boolean {
         val tmp = File(stage, "core.tmp")
         return try {
             runCatching {
-                val gz = runCatching { ctx.assets.open("$name.gz") }.getOrNull()
-                if (gz != null) {
-                    GZIPInputStream(gz).use { input -> tmp.outputStream().use { input.copyTo(it) } }
-                } else {
-                    ctx.assets.open(name).use { input -> tmp.outputStream().use { input.copyTo(it) } }
+                withBundledCore { input ->
+                    tmp.outputStream().use { input.copyTo(it) }
+                    tmp.length() >= 1_000_000 && pushFile(tmp, dest, mode)
                 }
-                if (tmp.length() < 1_000_000) return@runCatching false
-                pushFile(tmp, dest, mode)
             }.getOrDefault(false)
         } finally {
             tmp.delete()

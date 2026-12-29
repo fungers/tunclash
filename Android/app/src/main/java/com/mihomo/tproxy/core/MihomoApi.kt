@@ -1,5 +1,9 @@
 package com.mihomo.tproxy.core
 
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.InternalCoroutinesApi
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
@@ -193,24 +197,28 @@ class MihomoApi(var secret: String = "mihomo-tproxy", var port: Int = 9090) {
         request("PUT", "/configs?force=false", "{\"path\":\"" + esc(path) + "\"}", 10000)
 
     /** Streams newline delimited JSON from /traffic, /logs or /connections. */
-    fun stream(path: String, onLine: (String) -> Boolean) {
+    @OptIn(InternalCoroutinesApi::class)
+    suspend fun stream(path: String, onLine: (String) -> Boolean) = withContext(Dispatchers.IO) {
         val c = open(path, "GET", 5000)
         c.readTimeout = 30000
+        // 在取消时立即断开，避免 readLine 一直等待下一条日志。
+        val cancelHandle = coroutineContext[kotlinx.coroutines.Job]?.invokeOnCompletion(
+            onCancelling = true,
+            invokeImmediately = true
+        ) {
+            runCatching { c.disconnect() }
+        }
         try {
-            if (c.responseCode !in 200..299) return
+            if (c.responseCode !in 200..299) return@withContext
             BufferedReader(InputStreamReader(c.inputStream)).use { r ->
-                while (!Thread.currentThread().isInterrupted) {
-                    val line = try {
-                        r.readLine()
-                    } catch (_: java.net.SocketTimeoutException) {
-                        if (Thread.currentThread().isInterrupted) break
-                        continue
-                    } ?: break
+                while (coroutineContext.isActive) {
+                    val line = r.readLine() ?: break
                     if (!onLine(line)) break
                 }
             }
         } catch (_: Exception) {
         } finally {
+            cancelHandle?.dispose()
             runCatching { c.disconnect() }
         }
     }

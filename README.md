@@ -32,7 +32,7 @@
 | **规则中心** | 查看当前生效规则与来源，支持添加/置顶/置底/删除自定义规则，保存前自动经 `mihomo -t` 校验并热重载 |
 | **业务分流** | 内置 GEOSITE 业务组（AI / 流媒体 / Telegram / 游戏 / Apple / Microsoft）与智能分流，Play 下载 CDN 自动跟代理不卡等待 |
 | **外观与快捷方式** | 跟随系统 / 深色 / 浅色三档，采用纯净品牌蓝 `#3568F0` 与冷白 / 深炭黑标准配色（无动态取色）；蓝白 `F.` 矢量图标；下拉通知栏「FhClash」快捷磁贴一键启停 |
-| **开机自启与模块化** | 写入 `/data/adb/service.d/99-mihomo-tproxy.sh`，等待默认路由就绪后拉起并最多重试 3 次；可选刷入 KernelSU / Magisk 模块，自带独立 WebUI |
+| **开机自启** | 通过 service.d 脚本等待默认路由就绪后启动内核 |
 | **日志、诊断与免责声明** | 实时内核日志流（级别筛选 / 搜索 / 复制）、一键诊断报告、应用内检查 GitHub 新版本更新、设置页内置免责声明 |
 
 ---
@@ -43,7 +43,6 @@
   <img src="docs/img/home.png" width="300" alt="首页：状态 / 流量 / 节点 / 模式 / 快捷操作">
   <img src="docs/img/logs.png" width="300" alt="日志：级别筛选 / 搜索 / 复制">
   <img src="docs/img/platform-test.png" width="300" alt="平台检测">
-  <img src="docs/img/webui.png" width="300" alt="模块 WebUI（不装 App 也能用）">
 </p>
 
 > 截图仅作功能示意，节点名称已打码且不包含订阅地址。
@@ -55,7 +54,6 @@
 ```text
 tunclash/
 ├─ Android/       FhClash 安卓客户端源码（Kotlin + Jetpack Compose）
-├─ module/        KernelSU / Magisk 模块（含 ctl.sh 与独立 WebUI）
 ├─ scripts/       fetch-deps.sh（拉取内核与 geo 数据）、check-docs.sh（文档校验）
 ├─ docs/          演示截图与文档资源
 └─ .github/       CI 校验与 Release 正式签名发布工作流
@@ -72,29 +70,17 @@ tunclash/
 | 文件 | 说明 |
 |---|---|
 | `FhClash-vX.Y.Z.apk` | FhClash 客户端（推荐，内置内核并自动安装） |
-| `FhClash-Module-vX.Y.Z.zip` | KernelSU / Magisk 模块（可选，支持脱离 App 用 WebUI 控制） |
 
-### 4.2 仅安装 App（推荐）
+### 4.2 安装 App
 
 ```bash
-adb install -r FhClash-v1.8.6.apk
+adb install -r FhClash-v1.8.7.apk
 ```
 
 1. 打开 **FhClash**，在 KernelSU / Magisk 弹窗中授予 Root 权限（建议记住授权）。
 2. 首次启动会自动把 mihomo 内核、geo 数据库和控制脚本部署到 `/data/adb/mihomo_tproxy`。
 3. 切换到「订阅」页 → 点击右上角 **+** → 粘贴订阅链接或分享链接导入。
 4. 切到「节点」页直接预览或测速挑好节点，回到「首页」点击右侧大开关即可启用代理。
-
-### 4.3 刷入模块（可选）
-
-```bash
-adb push FhClash-Module-v1.8.6.zip /data/local/tmp/
-adb shell su -c "ksud module install /data/local/tmp/FhClash-Module-v1.8.6.zip"
-```
-
-模块与 App 共用 `/data/adb/mihomo_tproxy` 目录，状态互通；安装模块不会覆盖已手动升级的新版内核。
-
----
 
 ## 5. 常用要点
 
@@ -157,13 +143,7 @@ adb shell su -c "rm -rf /data/adb/mihomo_tproxy /data/adb/service.d/99-mihomo-tp
 
 ---
 
-## 9. 不装 App 也能用：模块 + WebUI
-
-刷入模块后，可在 KernelSU / Magisk 管理器中点击模块卡片的 WebUI 入口直接操作（支持概览、节点切换、测速、订阅与日志）；如需聚合多订阅、可视化分应用多开白名单、场景策略、规则中心与连接管理，推荐配合 FhClash App 使用。
-
----
-
-## 10. 开源协议与致谢
+## 9. 开源协议与致谢
 
 本项目采用 [MIT License](LICENSE) 开源，感谢以下开源项目与贡献者：
 
@@ -172,5 +152,5 @@ adb shell su -c "rm -rf /data/adb/mihomo_tproxy /data/adb/service.d/99-mihomo-tp
 - **[meta-rules-dat](https://github.com/MetaCubeX/meta-rules-dat)** —— `geoip.metadb` 与 `geosite.dat` 规则数据
 - **[FlClash](https://github.com/chen08209/FlClash)** —— 底部滑动导航栏与首页卡片交互灵感
 - **[MagicNet](https://github.com/LIghtJUNction/MagicNet)** / **[NetProxy-Magisk](https://github.com/Fanju6/NetProxy-Magisk)** —— Root 级无 VPN 槽位透明代理早期思路参考
-- **[KernelSU](https://github.com/tiann/KernelSU)** / **[SukiSU Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra)** / **[Magisk](https://github.com/topjohnwu/Magisk)** —— 模块与 Root 运行环境
+- **[KernelSU](https://github.com/tiann/KernelSU)** / **[SukiSU Ultra](https://github.com/SukiSU-Ultra/SukiSU-Ultra)** / **[Magisk](https://github.com/topjohnwu/Magisk)** —— Root 运行环境
 - **[Jetpack Compose](https://developer.android.com/jetpack/compose)** —— 原生安卓界面框架

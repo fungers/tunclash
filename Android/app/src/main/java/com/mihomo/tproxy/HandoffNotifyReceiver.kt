@@ -10,6 +10,10 @@ import android.content.Intent
  */
 class HandoffNotifyReceiver : BroadcastReceiver() {
     override fun onReceive(context: Context, intent: Intent) {
+        if (intent.getBooleanExtra("clear_stopped", false)) {
+            HandoffNotifier.clearStoppedAlert(context)
+            return
+        }
         val msg = intent.getStringExtra(EXTRA_MESSAGE)?.trim().orEmpty()
         if (msg.isBlank()) return
         val critical = intent.getBooleanExtra(EXTRA_CRITICAL, false)

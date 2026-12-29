@@ -20,6 +20,10 @@ object HandoffNotifier {
     private const val CRITICAL_NOTIF_ID = 1043
     private const val TIMEOUT_MS = 4000L
 
+    fun clearStoppedAlert(ctx: Context) {
+        ctx.getSystemService(NotificationManager::class.java)?.cancel(CRITICAL_NOTIF_ID)
+    }
+
     fun hasPermission(ctx: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return true
         return ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED

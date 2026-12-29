@@ -42,11 +42,8 @@ jobs:
       - name: Version consistency
         run: |
           GV=$(grep -oP 'versionName\s*=\s*"\K[^"]+' Android/app/build.gradle.kts)
-          MV=$(grep -oP '^version=v\K.*' module/module.prop)
-          if [ "$GV" != "$MV" ]; then
-            echo "::error::Gradle versionName ($GV) != module.prop version ($MV)"
-            exit 1
-          fi
+          test "$GITHUB_REF_NAME" = "v$GV"
+          sh -n Android/app/src/main/assets/ctl.sh
 
       - name: Docs freshness
         run: bash scripts/check-docs.sh
@@ -86,23 +83,7 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME:-dev}"
           cp "$APK" "FhClash-${TAG}.apk"
-          (cd module && zip -qr "../FhClash-Module-${TAG}.zip" .)
-          sha256sum "FhClash-${TAG}.apk" "FhClash-Module-${TAG}.zip" > "FhClash-${TAG}.sha256"
-          python3 - "$TAG" <<'PY'
-          import json, os, re, sys
-          tag = sys.argv[1]
-          repo = os.environ["GITHUB_REPOSITORY"]
-          prop = open("module/module.prop").read()
-          vc = int(re.search(r"versionCode=(\d+)", prop).group(1))
-          data = {
-              "version": tag,
-              "versionCode": vc,
-              "zipUrl": f"https://github.com/{repo}/releases/download/{tag}/FhClash-Module-{tag}.zip",
-              "changelog": f"https://raw.githubusercontent.com/{repo}/main/CHANGELOG.md",
-          }
-          json.dump(data, open("update.json", "w"), ensure_ascii=False, indent=2)
-          PY
-          ls -lh FhClash-* update.json
+          sha256sum "FhClash-$TAG.apk"
 
       - name: Extract release notes
         run: |
@@ -121,8 +102,4 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           body_path: release-notes.md
-          files: |
-            FhClash-*.apk
-            FhClash-Module-*.zip
-            FhClash-*.sha256
-            update.json
+          files: FhClash-*.apk

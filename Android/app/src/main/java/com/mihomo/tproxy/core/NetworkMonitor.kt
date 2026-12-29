@@ -373,11 +373,13 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
     private val wifiManager = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
     private val debouncer = NetworkSwitchDebouncer(scope, debounceMs, onNetworkSwitched)
     private var registered = false
+    private var currentNetwork: Network? = null
 
     private val callback: ConnectivityManager.NetworkCallback =
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             object : ConnectivityManager.NetworkCallback(FLAG_INCLUDE_LOCATION_INFO) {
                 override fun onAvailable(network: Network) {
+                    currentNetwork = network
                     emit(network, cm?.getNetworkCapabilities(network), cm?.getLinkProperties(network))
                 }
 
@@ -390,12 +392,13 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
                 }
 
                 override fun onLost(network: Network) {
-                    debouncer.onNetworkLost()
+                    handleLost(network)
                 }
             }
         } else {
             object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    currentNetwork = network
                     emit(network, cm?.getNetworkCapabilities(network), cm?.getLinkProperties(network))
                 }
 
@@ -408,12 +411,20 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
                 }
 
                 override fun onLost(network: Network) {
-                    debouncer.onNetworkLost()
+                    handleLost(network)
                 }
             }
         }
 
+    private fun handleLost(network: Network) {
+        // 新默认网络已就绪时，忽略旧网络迟到的断开通知。
+        if (currentNetwork != network) return
+        currentNetwork = null
+        debouncer.onNetworkLost()
+    }
+
     private fun emit(network: Network, caps: NetworkCapabilities?, lp: LinkProperties?) {
+        if (currentNetwork != network) return
         val label = transportLabel(caps)
         val iface = lp?.interfaceName.orEmpty()
         val addrs = addressFingerprint(lp?.linkAddresses.orEmpty().mapNotNull { it.address })
@@ -483,6 +494,7 @@ class NetworkMonitor @Suppress("MissingPermission") constructor(
         val manager = cm ?: return
         if (!registered) return
         runCatching { manager.unregisterNetworkCallback(callback) }
+        currentNetwork = null
         registered = false
     }
 

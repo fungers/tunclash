@@ -633,7 +633,7 @@ netwatch_loop() {
   done
   # Double-check after a short beat so a transient /proc read never tears down a live core.
   sleep 0.5
-  if is_running; then
+  if is_running || [ -f "$DIR/run/clean_stop" ]; then
     exit 0
   fi
   cleanup_ipv6
@@ -714,12 +714,18 @@ release_start_lock() {
   rmdir "$START_LOCK" 2>/dev/null
 }
 
+clear_stopped_alert() {
+  am broadcast --user 0 -n com.mihomo.tproxy/.HandoffNotifyReceiver -f 0x01000000 \
+    --ez clear_stopped true >/dev/null 2>&1 || true
+}
+
 start() {
   acquire_start_lock || { echo "start busy"; return 1; }
   trap 'release_start_lock' EXIT INT TERM
   if is_running; then
     release_start_lock
     trap - EXIT INT TERM
+    clear_stopped_alert
     echo "already running"
     return 0
   fi
@@ -774,7 +780,9 @@ start() {
   block_tun_ipv6
   sync_tether_bypass
   pin_uplink
+  rm -f "$DIR/run/clean_stop"
   start_netwatch
+  clear_stopped_alert
   release_start_lock
   trap - EXIT INT TERM
   echo started
@@ -782,6 +790,8 @@ start() {
 }
 
 stop() {
+  # 先标记主动停止，避免 App 轮询和后台守护误报异常退出。
+  touch "$DIR/run/clean_stop"
   stop_probe
   stop_netwatch
   if [ -f "$PIDF" ]; then
@@ -798,6 +808,7 @@ stop() {
   cleanup_ipv6
   cleanup_rules
   release_start_lock
+  clear_stopped_alert
   echo stopped
 }
 
