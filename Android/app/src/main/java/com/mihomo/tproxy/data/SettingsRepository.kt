@@ -9,6 +9,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mihomo.tproxy.model.GroupInfo
 import com.mihomo.tproxy.model.Profile
 import com.mihomo.tproxy.model.ProxySettings
 import com.mihomo.tproxy.model.RuleSource
@@ -52,6 +53,9 @@ class SettingsRepository(
     private val _profiles = MutableStateFlow<List<Profile>>(emptyList())
     val profiles: StateFlow<List<Profile>> = _profiles.asStateFlow()
 
+    @Volatile private var confirmedActiveId = ""
+    @Volatile var profileRequest = 0L
+        private set
     private val _activeId = MutableStateFlow("")
     val activeId: StateFlow<String> = _activeId.asStateFlow()
 
@@ -81,6 +85,7 @@ class SettingsRepository(
         _profiles.value = loadedProfiles
         val storedActive = prefs[KEY_ACTIVE].orEmpty()
         _activeId.value = if (loadedProfiles.any { it.id == storedActive }) storedActive else ""
+        confirmedActiveId = _activeId.value
         _paused.value = prefs[KEY_PAUSED] ?: false
         _trafficTotals.value = (prefs[KEY_UP_TOTAL] ?: 0L).coerceAtLeast(0L) to
             (prefs[KEY_DOWN_TOTAL] ?: 0L).coerceAtLeast(0L)
@@ -119,11 +124,24 @@ class SettingsRepository(
         scope.launch { dataStore.edit { it[KEY_PAUSED] = paused } }
     }
 
-    fun setActiveId(id: String) {
+    // 列表可立即预览，只有确认生效的订阅才能成为下次启动和失败回退的目标。
+    fun previewProfile(id: String): Long = synchronized(writeLock) {
+        profileRequest++
+        _activeId.value = id
+        profileRequest
+    }
+
+    fun finishProfileSwitch(request: Long, success: Boolean): Boolean {
         synchronized(writeLock) {
-            _activeId.value = id
+            if (request != profileRequest) return false
+            if (success) {
+                confirmedActiveId = _activeId.value
+            } else {
+                _activeId.value = confirmedActiveId
+            }
         }
-        scope.launch { dataStore.edit { it[KEY_ACTIVE] = id } }
+        if (success) scope.launch { dataStore.edit { it[KEY_ACTIVE] = confirmedActiveId } }
+        return true
     }
 
     fun profile(id: String): Profile? = _profiles.value.firstOrNull { it.id == id }
@@ -154,7 +172,11 @@ class SettingsRepository(
     fun removeProfile(id: String) {
         synchronized(writeLock) {
             _profiles.value = _profiles.value.filterNot { it.id == id }
-            if (_activeId.value == id) _activeId.value = ""
+            if (confirmedActiveId == id) confirmedActiveId = ""
+            if (_activeId.value == id) {
+                profileRequest++
+                _activeId.value = confirmedActiveId
+            }
             if (_selectedNodes.value.containsKey(id)) {
                 _selectedNodes.value = _selectedNodes.value - id
             }
@@ -162,7 +184,7 @@ class SettingsRepository(
         scope.launch {
             dataStore.edit {
                 it[KEY_PROFILES] = encodeProfiles(_profiles.value)
-                if (_activeId.value.isBlank()) it[KEY_ACTIVE] = ""
+                it[KEY_ACTIVE] = confirmedActiveId
                 it[KEY_SELECTIONS] = encodeSelections(_selectedNodes.value)
             }
         }
@@ -170,6 +192,12 @@ class SettingsRepository(
 
     fun savedSelections(profileId: String): Map<String, String> =
         if (profileId.isBlank()) emptyMap() else _selectedNodes.value[profileId].orEmpty()
+
+    // 请求超时时内核仍可能已完成切换，只接受本轮控制器返回的有效成员。
+    internal fun rememberControllerSelection(profileId: String, group: GroupInfo?) {
+        if (group == null || group.type != "Selector" || group.now !in group.nodes) return
+        saveSelection(profileId, group.name, group.now)
+    }
 
     fun saveSelection(profileId: String, group: String, node: String) {
         if (profileId.isBlank() || group.isBlank() || node.isBlank()) return

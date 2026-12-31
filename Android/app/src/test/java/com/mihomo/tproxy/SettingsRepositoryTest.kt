@@ -7,11 +7,13 @@ import androidx.test.core.app.ApplicationProvider
 import com.mihomo.tproxy.data.ProfileRepository
 import com.mihomo.tproxy.data.SettingsRepository
 import com.mihomo.tproxy.data.Store
+import com.mihomo.tproxy.model.GroupInfo
 import com.mihomo.tproxy.model.Profile
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.job
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -116,5 +118,53 @@ class SettingsRepositoryTest {
         reloaded.removeProfile("sub1")
         delay(120)
         assertTrue(reloaded.savedSelections("sub1").isEmpty())
+    }
+
+    @Test
+    fun onlyConfirmedProfileSurvivesRapidSwitchAndRestart() = runBlocking {
+        val file = File(tmp.newFolder(), "switch.preferences_pb")
+        val store = PreferenceDataStoreFactory.create(produceFile = { file })
+        val repo = SettingsRepository(store, this)
+        repo.replaceProfiles(listOf("A", "B", "C").map { Profile(it, it, "links") })
+        assertTrue(repo.finishProfileSwitch(repo.previewProfile("A"), success = true))
+        val first = repo.previewProfile("B")
+        val last = repo.previewProfile("C")
+        assertFalse(repo.finishProfileSwitch(first, success = true))
+        assertFalse(repo.finishProfileSwitch(first, success = false))
+        assertEquals("C", repo.activeId.value)
+        coroutineContext.job.children.toList().forEach { it.join() }
+        assertEquals("A", SettingsRepository(store, this).activeId.value)
+        assertTrue(repo.finishProfileSwitch(last, success = false))
+        assertEquals("A", repo.activeId.value)
+    }
+
+    @Test
+    fun deletedProfileCannotBeRestoredByLateSwitch() = runBlocking {
+        val file = File(tmp.newFolder(), "delete.preferences_pb")
+        val store = PreferenceDataStoreFactory.create(produceFile = { file })
+        val repo = SettingsRepository(store, this)
+        repo.replaceProfiles(listOf("A", "B").map { Profile(it, it, "links") })
+        repo.finishProfileSwitch(repo.previewProfile("A"), success = true)
+        val request = repo.previewProfile("B")
+        repo.removeProfile("B")
+        assertFalse(repo.finishProfileSwitch(request, success = true))
+        assertEquals("A", repo.activeId.value)
+        repo.removeProfile("A")
+        coroutineContext.job.children.toList().forEach { it.join() }
+        assertEquals("", SettingsRepository(store, this).activeId.value)
+    }
+
+    @Test
+    fun missingOrInvalidControllerReplyKeepsLastConfirmedNode() = runBlocking {
+        val file = File(tmp.newFolder(), "node.preferences_pb")
+        val store = PreferenceDataStoreFactory.create(produceFile = { file })
+        val repo = SettingsRepository(store, this)
+        val group = GroupInfo("main", "Selector", "unknown", listOf("A", "B"))
+        repo.saveSelection("sub", "main", "A")
+        repo.rememberControllerSelection("sub", null)
+        repo.rememberControllerSelection("sub", group)
+        assertEquals("A", repo.savedSelections("sub")["main"])
+        repo.rememberControllerSelection("sub", group.copy(now = "B"))
+        assertEquals("B", repo.savedSelections("sub")["main"])
     }
 }
