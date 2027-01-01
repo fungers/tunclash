@@ -555,14 +555,103 @@ stop_netwatch() {
   fi
 }
 
+# 守护循环用内建命令检查进程，兼容进程名被修改的设备时再核对命令行。
+watch_core_alive() {
+  local pid name
+  IFS= read -r pid < "$PIDF" 2>/dev/null || { is_running; return; }
+  case "$pid" in ''|*[!0-9]*) return 1 ;; esac
+  kill -0 "$pid" 2>/dev/null || return 1
+  if IFS= read -r name < "/proc/$pid/comm" 2>/dev/null && [ "$name" = mihomo ]; then
+    return 0
+  fi
+  is_running
+}
+
+# 稳定时只比较路由规则和当前网卡地址，完整检查仍负责排除 IMS 等受限出口。
+watch_uplink() {
+  local snapshot
+  snapshot=$(ip -4 rule show 2>/dev/null; ip -o addr show dev "$prev_if" scope global 2>/dev/null)
+  if [ -n "$prev_if" ] && [ -n "$snapshot" ] && [ "$snapshot" = "$last_snapshot" ] &&
+     [ "$missing" -eq 0 ] && [ $((tick % 5)) -ne 0 ]; then
+    cur_if=$prev_if
+    cur_ip=$prev_ip
+    return
+  fi
+  last_snapshot=""
+  cur_if=$(default_uplink_iface)
+  cur_ip=$(iface_ip_sig "$cur_if")
+  if [ -n "$cur_if" ] && [ "$cur_if" = "$prev_if" ] && [ "$cur_ip" = "$prev_ip" ]; then
+    last_snapshot=$snapshot
+  fi
+}
+
+# 只看本轮新增的 TUN 拨号记录。多地址重试在同一行，只算一次。
+tun_timeout_batch() {
+  awk '
+    /198[.]18[.]0[.]1:[0-9]+ --> / {
+      if (/level=info/ && / using / && !/ using DIRECT/) healthy=1
+      if (/level=(warning|error)/ && / dial / && !/ dial DIRECT / &&
+          (index($0, "i/o timeout") || /context deadline exceeded/)) {
+        split($0, parts, " --> ")
+        split(parts[2], fields, " ")
+        sub(/:[0-9]+$/, "", fields[1])
+        if (!seen[fields[1]]++) hosts++
+        failures++
+      }
+    }
+    END { if (!healthy && failures >= 3) print (hosts >= 2 ? 2 : 1); else print 0 }
+  '
+}
+
+watch_timeouts() {
+  local size added batch now unused cfg
+  size=$(stat -c %s "$LOGF" 2>/dev/null)
+  IFS=' ' read -r now unused < /proc/uptime || return
+  now=${now%%.*}
+  added=$((${size:-0} - log_offset))
+  log_offset=${size:-0}
+  # 首次启动、休眠唤醒、日志截断和切网后重新采样，避免重放旧故障。
+  if [ "$last_sample" -eq 0 ] || [ "$added" -le 0 ] || [ $((now - last_sample)) -gt 12 ] || [ "$now" -lt "$retry_after" ] ||
+     [ -f "$DIR/run/paused" ] || [ -f "$DIR/run/clean_stop" ]; then
+    last_sample=$now
+    last_batch=0
+    return
+  fi
+  last_sample=$now
+  [ "$added" -le 32768 ] || added=32768
+  batch=$(tail -c "$added" "$LOGF" 2>/dev/null | tun_timeout_batch)
+  case "$last_batch:$batch" in
+    1:2|2:1|2:2) ;;
+    *) last_batch=$batch; return ;;
+  esac
+  last_batch=0
+  retry_after=$((now + 300))
+  cfg=$(raw_http GET /configs "")
+  case "$cfg" in *'"mode":"rule"'*|*'"mode":"global"'*) ;; *) return ;; esac
+  case "$cfg" in *"\"interface-name\":\"$cur_if\""*) ;; *) return ;; esac
+  [ ! -d "$HANDOFF" ] && [ ! -f "$DIR/run/paused" ] && [ ! -f "$DIR/run/clean_stop" ] || return
+  # 外部故障也会引发超时，只清理 DNS 缓存，让后续拨号重新解析。
+  if raw_http_ok POST /cache/dns/flush ""; then
+    echo "level=warning msg=\"[netwatch] repeated TUN timeouts on $cur_if; DNS cache flushed\"" >> "$LOGF"
+  else
+    echo "level=warning msg=\"[netwatch] repeated TUN timeouts on $cur_if; DNS flush failed\"" >> "$LOGF"
+  fi
+}
+
 netwatch_loop() {
   # Exit immediately on planned stop/restart so we never run crash-cleanup against a newly started core.
   trap 'exit 0' TERM INT HUP
   sleep 2
   prev_if="$(default_uplink_iface)"
   prev_ip="$(iface_ip_sig "$prev_if")"
+  last_snapshot=""
+  missing=0
+  log_offset=0
+  last_sample=0
+  last_batch=0
+  retry_after=0
   tick=0
-  while is_running; do
+  while watch_core_alive; do
     sleep 1
     tick=$((tick+1))
     # Keep hotspot bypass rules fresh even if the user enables Hotspot AFTER starting the proxy.
@@ -579,17 +668,28 @@ netwatch_loop() {
       fi
     fi
 
-    cur_if="$(default_uplink_iface)"
-    cur_ip="$(iface_ip_sig "$cur_if")"
-    if [ -n "$cur_if" ] && { [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ]; }; then
+    watch_uplink
+    if [ -z "$cur_if" ]; then
+      [ "$missing" -ge 4 ] || missing=$((missing + 1))
+      last_sample=0
+      last_batch=0
+      continue
+    fi
+    # 四次连续采样覆盖至少三秒，过滤短暂的规则重建窗口。
+    [ "$missing" -ge 4 ] || missing=0
+    if [ "$missing" -ge 4 ] || [ "$cur_if" != "$prev_if" ] || [ "$cur_ip" != "$prev_ip" ]; then
+      last_sample=0
+      last_batch=0
+      last_snapshot=""
       sleep 1
       cur_if="$(default_uplink_iface)"
       cur_ip="$(iface_ip_sig "$cur_if")"
       [ -n "$cur_if" ] || continue
-      if [ "$cur_if" = "$prev_if" ] && [ "$cur_ip" = "$prev_ip" ]; then continue; fi
+      if [ "$missing" -eq 0 ] && [ "$cur_if" = "$prev_if" ] && [ "$cur_ip" = "$prev_ip" ]; then continue; fi
       claim_handoff root "$cur_if|$cur_ip"
       claim=$?
       if [ "$claim" = 2 ]; then
+        missing=0
         prev_if="$cur_if"
         prev_ip="$cur_ip"
         continue
@@ -598,12 +698,25 @@ netwatch_loop() {
       same_if=0
       [ "$cur_if" = "$prev_if" ] && same_if=1
       live_cfg="$(raw_http GET /configs "")"
+      if [ "$missing" -ge 4 ] && [ "$cur_if" = "$prev_if" ] && [ "$cur_ip" = "$prev_ip" ]; then
+        if [ -f "$DIR/run/paused" ] || [ -f "$DIR/run/clean_stop" ]; then
+          missing=0
+          finish_handoff "$$"
+          continue
+        fi
+        if [ -z "$live_cfg" ]; then
+          finish_handoff "$$"
+          continue
+        fi
+        echo "level=info msg=\"[netwatch] uplink restored on $cur_if with unchanged address\"" >> "$LOGF"
+      fi
       if [ "$same_if" = "1" ] || ! printf '%s' "$live_cfg" | grep -q "\"interface-name\":\"$cur_if\""; then
         if rebind_uplink "$cur_if" "$live_cfg"; then
           finish_handoff "$$" app
+          missing=0
           prev_if="$cur_if"
           prev_ip="$cur_ip"
-          echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if ($cur_ip), flushed stale connections & DNS\"" >> "$LOGF"
+          echo "level=info msg=\"[netwatch] rebound outbound interface => $cur_if, flushed stale connections & DNS\"" >> "$LOGF"
           [ "$same_if" = "0" ] && notify_handoff "$cur_if"
         else
           finish_handoff "$$"
@@ -611,10 +724,11 @@ netwatch_loop() {
         fi
       else
         finish_handoff "$$"
+        missing=0
         prev_if="$cur_if"
         prev_ip="$cur_ip"
       fi
-    elif [ -n "$cur_if" ] && [ $((tick % 10)) -eq 0 ]; then
+    elif [ $((tick % 10)) -eq 0 ]; then
       # Periodic self-heal: if Mihomo lost its interface binding (e.g. cold boot
       # before network was ready, or a config reload cleared interface-name), pin it.
       live_cfg="$(raw_http GET /configs "")"
@@ -624,11 +738,14 @@ netwatch_loop() {
           finish_handoff "$$" app
           prev_if="$cur_if"
           prev_ip="$cur_ip"
-          echo "level=info msg=\"[netwatch] self-healed outbound interface => $cur_if ($cur_ip)\"" >> "$LOGF"
+          echo "level=info msg=\"[netwatch] self-healed outbound interface => $cur_if\"" >> "$LOGF"
         else
           finish_handoff "$$"
         fi
       fi
+    fi
+    if [ $((tick % 5)) -eq 0 ]; then
+      watch_timeouts
     fi
   done
   # Double-check after a short beat so a transient /proc read never tears down a live core.
