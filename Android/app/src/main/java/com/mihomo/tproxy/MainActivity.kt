@@ -272,8 +272,9 @@ fun AppRoot(
             if (granted) HandoffNotifier.ensureChannel(ctx)
         }
 
-        LaunchedEffect(coreState.ready, settings.notifyNetworkSwitch) {
-            if (coreState.ready && settings.notifyNetworkSwitch && !notifPrompted &&
+        val handoffEnabled = settings.notifyNetworkSwitch || settings.overlayNetworkSwitch
+        LaunchedEffect(coreState.ready, handoffEnabled) {
+            if (coreState.ready && handoffEnabled && !notifPrompted &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
                 !HandoffNotifier.hasPermission(ctx)
             ) {

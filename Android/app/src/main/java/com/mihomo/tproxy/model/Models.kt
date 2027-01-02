@@ -44,6 +44,7 @@ data class ProxySettings(
     val adUpdateHours: Int = 24,   // 在线规则自动更新间隔（小时）
     val skipTlsVerify: Boolean = false, // 订阅/规则下载跳过 TLS 证书校验（自签名、内网）
     val notifyNetworkSwitch: Boolean = true, // 后台切换 Wi-Fi / 蜂窝网络时展示 4 秒自动消失通知
+    val overlayNetworkSwitch: Boolean = false, // 后台切网时在任意应用顶部弹出不可点击的悬浮胶囊提示
     val wifiPolicyEnabled: Boolean = false,
     val wifiPolicyMode: String = "blacklist", // blacklist | whitelist
     val wifiBlacklist: String = "",           // 每行一个精确 SSID

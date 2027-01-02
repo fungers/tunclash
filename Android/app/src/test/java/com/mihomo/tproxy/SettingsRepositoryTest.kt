@@ -63,10 +63,18 @@ class SettingsRepositoryTest {
         assertEquals("Airport A", repo.profiles.value.first().name)
 
         // Mutations persist through DataStore
-        repo.updateSettings(repo.settings.value.copy(dynamicColor = false, mode = "rule"))
+        assertEquals(false, repo.settings.value.overlayNetworkSwitch)
+        repo.updateSettings(
+            repo.settings.value.copy(
+                dynamicColor = false,
+                mode = "rule",
+                overlayNetworkSwitch = true
+            )
+        )
         delay(150)
         assertEquals(false, repo.settings.value.dynamicColor)
         assertEquals("rule", repo.settings.value.mode)
+        assertEquals(true, repo.settings.value.overlayNetworkSwitch)
     }
 
     @Test

@@ -67,6 +67,7 @@ private enum class LogLevel(val label: String) { ALL("全部"), WARN("警告"), 
 
 @Composable
 fun LogsScreen(vm: LogsViewModel, onBack: () -> Unit) {
+    val coreState by vm.coreState.collectAsStateWithLifecycle()
     val allLogs by vm.logsState.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val clipboard = LocalClipboard.current
@@ -113,7 +114,7 @@ fun LogsScreen(vm: LogsViewModel, onBack: () -> Unit) {
             Column(Modifier.weight(1f)) {
                 Text("内核日志", style = MaterialTheme.typography.titleLarge, color = cs.onSurface)
                 Text(
-                    "${lines.size} / ${allLogs.size} 行 · 实时流",
+                    "${lines.size} / ${allLogs.size} 行 · ${if (coreState.coreRunning) "实时流" else "历史日志"}",
                     style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
                     color = cs.onSurfaceVariant
                 )

@@ -265,6 +265,28 @@ preflight_conflicts() {
   return 0
 }
 
+# App 固定监听本地 7890 / 9090。只匹配本地 TCP LISTEN，忽略远端端口和 TIME_WAIT。
+port_conflicts() {
+  local sockets
+  if sockets=$(ss -tlnp 2>/dev/null) || sockets=$(netstat -tlnp 2>/dev/null); then
+    printf '%s\n' "$sockets" | awk '
+      $1 == "LISTEN" || ($1 ~ /^tcp6?$/ && $6 == "LISTEN") {
+        if ($4 !~ /^(127[.]0[.]0[.]1|0[.]0[.]0[.]0|\*|\[::\]|::|\[::ffff:127[.]0[.]0[.]1\]):(7890|9090)$/) next
+        port=$4; sub(/^.*:/, "", port)
+        owner=$1 == "LISTEN" ? $6 : $7
+        sub(/^users:[(][(]"/, "", owner); sub(/".*/, "", owner)
+        if (owner == "" || owner == "-") owner="unknown"
+        if (!seen[port]++) print port " (" owner ")"
+      }'
+  elif [ -r /proc/net/tcp ]; then
+    awk '$4 == "0A" && $2 ~ /^(0100007F|0+|0+FFFF00000100007F):(1ED2|2382)$/ {
+      print ($2 ~ /:1ED2$/ ? 7890 : 9090) " (unknown)"
+    }' /proc/net/tcp /proc/net/tcp6 2>/dev/null
+  else
+    return 1
+  fi
+}
+
 # IPv6 is handled at the TUN boundary. tun.ipv6 stays enabled so IPv6 does not
 # leak, and when the config contains IP-CIDR6,::/0,REJECT (the user turned IPv6
 # off) we reject only packets whose output interface is the proxy TUN. Telephony
@@ -542,14 +564,20 @@ rebind_uplink() {
   return 0
 }
 
+watcher_matches() {
+  case "$1" in ''|*[!0-9]*) return 1 ;; esac
+  [ -r "/proc/$1/cmdline" ] &&
+    tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -Fq "$DIR/ctl.sh netwatch "
+}
+
 stop_netwatch() {
   if [ -f "$WATCH_PIDF" ]; then
     WP=$(cat "$WATCH_PIDF" 2>/dev/null)
-    if [ -n "$WP" ] && tr '\0' ' ' < "/proc/$WP/cmdline" 2>/dev/null | grep -q 'ctl\.sh'; then
+    if watcher_matches "$WP"; then
       kill -TERM "$WP" 2>/dev/null
       i=0
       while kill -0 "$WP" 2>/dev/null && [ $i -lt 10 ]; do sleep 0.1; i=$((i+1)); done
-      kill -9 "$WP" 2>/dev/null
+      if watcher_matches "$WP"; then kill -9 "$WP" 2>/dev/null; fi
     fi
     rm -f "$WATCH_PIDF"
   fi
@@ -766,11 +794,35 @@ netwatch_loop() {
 }
 
 start_netwatch() {
+  local next
+  # 新进程等 PID 文件交接后才工作，启动失败时保留旧守护。
+  nohup sh "$DIR/ctl.sh" netwatch </dev/null >/dev/null 2>&1 &
+  next=$!
+  sleep 0.2
+  if ! watcher_matches "$next" || ! echo "$next" > "$WATCH_PIDF.next"; then
+    return 1
+  fi
   stop_netwatch
-  rm -f "$HANDOFF.done" "$HANDOFF"/owner.*
-  rmdir "$HANDOFF" 2>/dev/null
-  nohup sh "$0" netwatch >/dev/null 2>&1 &
-  echo $! > "$WATCH_PIDF"
+  mv -f "$WATCH_PIDF.next" "$WATCH_PIDF" || return 1
+  if [ "$1" != hot ]; then
+    rm -f "$HANDOFF.done" "$HANDOFF"/owner.*
+    rmdir "$HANDOFF" 2>/dev/null
+  fi
+}
+
+activate_script() {
+  local ctl="$DIR/ctl.sh"
+  acquire_start_lock || return 1
+  trap 'release_start_lock' EXIT
+  if [ -f "$ctl" ]; then cp -p "$ctl" "$ctl.prev" || return 1; fi
+  mv -f "$ctl.next" "$ctl" || return 1
+  if is_running && [ ! -f "$DIR/run/clean_stop" ] && ! start_netwatch hot; then
+    mv -f "$ctl.prev" "$ctl" || return 1
+    echo 'watcher update failed'
+    return 1
+  fi
+  rm -f "$ctl.prev"
+  echo 'script activated'
 }
 
 # Wait until mihomo has FINISHED initializing the TUN adapter ("Tun adapter listening"
@@ -847,6 +899,11 @@ start() {
     return 0
   fi
   rm -f "$PIDF"
+  conflicts=$(port_conflicts)
+  if [ -n "$conflicts" ]; then
+    echo "port_conflict:$(printf '%s' "$conflicts" | tr '\n' ' ')"
+    return 1
+  fi
   stop_probe
   stop_netwatch
   cleanup_ipv6
@@ -898,7 +955,7 @@ start() {
   sync_tether_bypass
   pin_uplink
   rm -f "$DIR/run/clean_stop"
-  start_netwatch
+  start_netwatch || echo 'watcher start failed'
   clear_stopped_alert
   release_start_lock
   trap - EXIT INT TERM
@@ -907,6 +964,7 @@ start() {
 }
 
 stop() {
+  acquire_start_lock || { echo "stop busy"; return 1; }
   # 先标记主动停止，避免 App 轮询和后台守护误报异常退出。
   touch "$DIR/run/clean_stop"
   stop_probe
@@ -940,14 +998,31 @@ case "$1" in
   finish-handoff) finish_handoff "$2" "$3" ;;
   start) start ;;
   stop) stop ;;
-  restart) stop; sleep 0.5; start ;;
+  restart) stop && sleep 0.5 && start ;;
   status) if is_running; then echo running; else echo stopped; fi ;;
+  check-ports)
+    if is_running; then echo running
+    elif conflicts=$(port_conflicts); then
+      if [ -n "$conflicts" ]; then printf '%s\n' "$conflicts"; else echo available; fi
+    else echo unknown; fi ;;
   start-probe) start_probe ;;
   stop-probe) stop_probe; echo "probe stopped" ;;
   probe-status) if is_probe_running; then echo running; else echo stopped; fi ;;
-  cleanup) stop_probe; stop_netwatch; cleanup_ipv6; cleanup_rules; release_start_lock; echo cleaned ;;
+  cleanup)
+    acquire_start_lock || exit 1
+    trap 'release_start_lock' EXIT
+    is_running && exit 1
+    stop_probe; stop_netwatch; cleanup_ipv6; cleanup_rules; echo cleaned ;;
   sync-ipv6) cleanup_ipv6; block_tun_ipv6; echo synced ;;
   sync-tether) sync_tether_bypass; echo synced ;;
-  netwatch) netwatch_loop ;;
+  activate-script) activate_script ;;
+  netwatch)
+    tries=0
+    while [ "$(cat "$WATCH_PIDF" 2>/dev/null)" != "$$" ]; do
+      [ "$tries" -lt 50 ] || exit 1
+      tries=$((tries + 1))
+      sleep 0.1
+    done
+    netwatch_loop ;;
   *) echo "usage: $0 start|stop|restart|status|cleanup|sync-ipv6|sync-tether" ;;
 esac

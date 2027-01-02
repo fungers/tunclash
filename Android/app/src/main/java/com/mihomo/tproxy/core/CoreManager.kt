@@ -88,7 +88,7 @@ class CoreManager(private val ctx: Context) {
         pushAssetRaw("geoip.metadb", "$DIR/data/geoip.metadb", 0b110100100)
         pushAssetRaw("geosite.dat", "$DIR/data/geosite.dat", 0b110100100)
         onStep("写入控制脚本")
-        syncControlScript()
+        if (!syncControlScript()) return Result.failure(Exception("控制脚本安装失败，请重试"))
         RootShell.exec("touch $LOG")
         val version = binaryVersion() ?: bundledVersion()
         RootShell.exec("printf '%s' '" + version + "' > $DIR/.version")
@@ -100,12 +100,21 @@ class CoreManager(private val ctx: Context) {
      * Keeps `/data/adb/mihomo_tproxy/ctl.sh` aligned with the APK asset so upgrades
      * automatically pick up bug fixes and the root-side network watcher.
      */
+    @Synchronized
     fun syncControlScript(): Boolean = runCatching {
         val ctl = ctx.assets.open("ctl.sh").readBytes()
         val expectedSha = sha256Hex(ctl)
         val remoteSha = RootShell.exec("sha256sum '$CTL' 2>/dev/null | cut -d' ' -f1", 8).out.trim()
         if (remoteSha.equals(expectedSha, ignoreCase = true)) return true
-        pushBytes(CTL, ctl, 0b111101101)
+        // 验证候选脚本后再原子替换，运行中的内核只交接守护进程。
+        val next = "$CTL.next"
+        if (!pushBytes(next, ctl, 0b111101101)) return false
+        val result = RootShell.exec(
+            "test \"\$(sha256sum '$next' | cut -d' ' -f1)\" = '$expectedSha' && " +
+                "sh -n '$next' && sh '$next' activate-script",
+            25
+        )
+        result.ok && result.out.contains("script activated")
     }.getOrDefault(false)
 
     private fun sha256Hex(bytes: ByteArray): String {
@@ -265,6 +274,28 @@ class CoreManager(private val ctx: Context) {
         if (clean.isBlank() || clean.contains("..") || clean.contains('\'') || clean.contains('\n')) return null
         val r = RootShell.exec("cat '$DIR/data/$clean' 2>/dev/null", 8)
         return r.out.takeIf { r.ok && it.isNotBlank() }
+    }
+
+    fun tailLog(): List<String> {
+        // 限制单条超长记录造成的内存开销，当前文件为空时读取上次运行的日志。
+        val result = RootShell.exec(
+            "if [ -s '$LOG' ]; then tail -c 262144 '$LOG'; " +
+                "elif [ -s '$LOG.old' ]; then tail -c 262144 '$LOG.old'; fi | tail -n 200",
+            8
+        )
+        return if (result.ok) result.out.lines().filter { it.isNotBlank() } else emptyList()
+    }
+
+    fun portSummary(): String {
+        val result = RootShell.exec("sh $CTL check-ports", 8)
+        if (!result.ok) return "检测失败"
+        return when (val ports = result.out.trim()) {
+            "running" -> "本应用内核运行中"
+            "available" -> "可用"
+            else -> if (ports.startsWith("7890 ") || ports.startsWith("9090 ")) {
+                "已占用：" + ports.replace("\n", "、")
+            } else "未能确认"
+        }
     }
 
     fun start(): ShellResult = RootShell.exec("sh $CTL start", 25)

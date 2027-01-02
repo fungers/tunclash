@@ -52,6 +52,8 @@ class Store(ctx: Context) {
                     adBlock = j.optBoolean("adBlock", false),
                     adUpdateHours = j.optInt("adUpdateHours", 24),
                     skipTlsVerify = j.optBoolean("skipTlsVerify", false),
+                    notifyNetworkSwitch = j.optBoolean("notifyNetworkSwitch", true),
+                    overlayNetworkSwitch = j.optBoolean("overlayNetworkSwitch", false),
                     adSources = j.optJSONArray("adSources")?.let { a ->
                         (0 until a.length()).mapNotNull { i ->
                             val o = a.optJSONObject(i) ?: return@mapNotNull null
@@ -90,6 +92,8 @@ class Store(ctx: Context) {
                 j.put("adBlock", normalized.adBlock)
                 j.put("adUpdateHours", normalized.adUpdateHours)
                 j.put("skipTlsVerify", normalized.skipTlsVerify)
+                j.put("notifyNetworkSwitch", normalized.notifyNetworkSwitch)
+                j.put("overlayNetworkSwitch", normalized.overlayNetworkSwitch)
                 j.put("adSources", JSONArray().apply {
                     normalized.adSources.forEach { s ->
                         put(JSONObject().apply {

@@ -265,7 +265,9 @@ class SettingsViewModel(
             else "已关闭外部控制：第三方应用无法再操作代理"
         )
     }
+    fun setHandoffAlertEnabled(enabled: Boolean) = coreRepo.setHandoffAlertEnabled(enabled)
     fun setNotifyNetworkSwitch(enabled: Boolean) = coreRepo.setNotifyNetworkSwitch(enabled)
+    fun setOverlayNetworkSwitch(enabled: Boolean) = coreRepo.setOverlayNetworkSwitch(enabled)
     fun checkCoreUpdate() = coreRepo.checkCoreUpdate()
     fun updateCore() = coreRepo.updateCore()
     fun checkAppUpdate() = coreRepo.checkAppUpdate()
@@ -306,6 +308,7 @@ class SettingsViewModel(
 }
 
 class LogsViewModel(private val coreRepo: CoreRepository) : ViewModel() {
+    val coreState = coreRepo.coreState
     val logsState: StateFlow<List<String>> = coreRepo.logsState
     fun clearLogs() = coreRepo.clearLogs()
 }

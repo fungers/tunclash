@@ -1,9 +1,14 @@
 package com.mihomo.tproxy.ui
 
 import android.Manifest
+import android.app.Activity
+import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateColorAsState
@@ -58,6 +63,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -70,9 +76,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.HandoffNotifier
+import com.mihomo.tproxy.HandoffOverlay
 import com.mihomo.tproxy.core.WifiPolicy
 import com.mihomo.tproxy.core.AutomationGate
 import com.mihomo.tproxy.vm.SettingsViewModel
@@ -119,11 +129,31 @@ fun SettingsScreen(
         }
     }
     var hasNotifPerm by remember { mutableStateOf(HandoffNotifier.hasPermission(ctx)) }
+    var canPostPromoted by remember { mutableStateOf(HandoffNotifier.canPostPromoted(ctx)) }
+    var hasOverlayPerm by remember { mutableStateOf(HandoffOverlay.canDraw(ctx)) }
+    var pendingOverlayPreview by remember { mutableStateOf(false) }
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasNotifPerm = granted || HandoffNotifier.hasPermission(ctx)
+        canPostPromoted = HandoffNotifier.canPostPromoted(ctx)
         if (hasNotifPerm) HandoffNotifier.ensureChannel(ctx)
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotifPerm = HandoffNotifier.hasPermission(ctx)
+                canPostPromoted = HandoffNotifier.canPostPromoted(ctx)
+                hasOverlayPerm = HandoffOverlay.canDraw(ctx)
+                if (pendingOverlayPreview && hasOverlayPerm) {
+                    pendingOverlayPreview = false
+                    HandoffOverlay.show(ctx, "已切换至 Wi-Fi · 悬浮胶囊已生效")
+                }
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
     val uriHandler = LocalUriHandler.current
     val cs = MaterialTheme.colorScheme
@@ -443,25 +473,56 @@ fun SettingsScreen(
                 position = ExpressiveItemPosition.MIDDLE,
                 onClick = { dialog = "mtu" }
             )
+            val handoffEnabled = s.notifyNetworkSwitch || s.overlayNetworkSwitch
+            val handoffSubtitle = when {
+                !handoffEnabled -> "仅在应用前台展示悬浮提示"
+                canPostPromoted && hasNotifPerm -> "已适配系统流体云 / 灵动岛 · 点击发送测试"
+                canPostPromoted -> "待授予系统通知权限 · 点击此处授权"
+                hasOverlayPerm -> "已适配跨应用悬浮胶囊 · 点击预览效果"
+                hasNotifPerm -> "当前为轻通知 · 点击授予悬浮窗升级悬浮胶囊"
+                else -> "待授权通知或悬浮窗权限 · 点击授权"
+            }
             ExpressiveListItem(
-                title = "后台切网提醒",
-                subtitle = when {
-                    !s.notifyNetworkSwitch -> "仅在应用前台展示悬浮提示"
-                    hasNotifPerm -> "后台切换 Wi-Fi / 5G 自动弹出 4 秒轻提示"
-                    else -> "未授予系统通知权限 · 点击此处授权"
-                },
+                title = "切网提醒",
+                subtitle = handoffSubtitle,
                 leadingIcon = Icons.Rounded.NotificationsActive,
                 position = ExpressiveItemPosition.MIDDLE,
-                onClick = if (s.notifyNetworkSwitch && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    { notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) }
+                onClick = if (handoffEnabled) {
+                    {
+                        when {
+                            canPostPromoted && hasNotifPerm -> {
+                                HandoffNotifier.show(ctx, "已切换至 Wi-Fi · 已秒速重连", timeoutMs = 6000L)
+                                vm.emitMessage("已发送流体云 / 上岛测试，回桌面即可查看 6 秒效果")
+                            }
+                            canPostPromoted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            hasOverlayPerm ->
+                                HandoffOverlay.show(ctx, "已切换至 Wi-Fi · 已秒速重连")
+                            else -> {
+                                pendingOverlayPreview = true
+                                openOverlayPermissionSettings(ctx)
+                            }
+                        }
+                    }
                 } else null,
                 trailing = {
                     ExpressiveSwitch(
-                        checked = s.notifyNetworkSwitch,
+                        checked = handoffEnabled,
                         onCheckedChange = { on ->
-                            vm.setNotifyNetworkSwitch(on)
-                            if (on && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                                notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                            vm.setHandoffAlertEnabled(on)
+                            if (on) {
+                                when {
+                                    canPostPromoted && !hasNotifPerm && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU ->
+                                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    !canPostPromoted && hasOverlayPerm ->
+                                        HandoffOverlay.show(ctx, "已切换至 Wi-Fi · 已秒速重连")
+                                    !canPostPromoted -> {
+                                        pendingOverlayPreview = true
+                                        openOverlayPermissionSettings(ctx)
+                                    }
+                                }
+                            } else {
+                                pendingOverlayPreview = false
                             }
                         }
                     )
@@ -938,4 +999,23 @@ private fun dnsLabel(d: String) = when (d) {
     "cf" -> "Cloudflare"
     "custom" -> "自定义"
     else -> "国内优化"
+}
+
+private fun openOverlayPermissionSettings(ctx: Context): Boolean {
+    val pkgUri = Uri.parse("package:${ctx.packageName}")
+    val candidates = listOf(
+        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri),
+        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+    )
+    for (intent in candidates) {
+        if (ctx !is Activity) {
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val started = runCatching {
+            ctx.startActivity(intent)
+            true
+        }.getOrDefault(false)
+        if (started) return true
+    }
+    return false
 }
