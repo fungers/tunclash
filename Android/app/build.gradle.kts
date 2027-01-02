@@ -21,8 +21,9 @@ android {
         applicationId = "com.mihomo.tproxy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 50
-        versionName = "1.8.13"
+        versionCode = 51
+        versionName = "1.8.14"
+        ndk { abiFilters += "arm64-v8a" }
     }
 
     buildFeatures {
@@ -66,10 +67,14 @@ android {
             all { it.systemProperty("robolectric.logging", "stdout") }
         }
     }
-    packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+    packaging {
+        resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+        jniLibs { useLegacyPackaging = true }
+    }
 }
 
 dependencies {
+    implementation(project(":vpn-core"))
     implementation(platform("androidx.compose:compose-bom:2026.06.01"))
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.10.1")

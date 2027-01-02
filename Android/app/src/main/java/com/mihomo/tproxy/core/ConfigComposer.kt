@@ -85,7 +85,7 @@ object ConfigComposer {
         return (primary + listOf("https://dns.alidns.com/dns-query", "223.5.5.5", "119.29.29.29")).distinct()
     }
 
-    private fun header(s: ProxySettings, uplinkInterface: String = ""): String {
+    private fun header(s: ProxySettings, uplinkInterface: String = "", vpnMode: Boolean = false): String {
         val dns = dnsServers(s)
         val b = StringBuilder()
         // Marker read by module/gen.sh: the WebUI must not silently drop App rules.
@@ -93,7 +93,7 @@ object ConfigComposer {
         b.append("mixed-port: 7890\n")
         b.append("allow-lan: false\n")
         b.append("bind-address: 127.0.0.1\n")
-        if (uplinkInterface.isNotBlank()) {
+        if (!vpnMode && uplinkInterface.isNotBlank()) {
             // Pin the validated physical uplink from millisecond 0 so PUT /configs reloads
             // never drop interface-name to "" and trigger a 10s DNS resolution stall.
             b.append("interface-name: ").append(Yaml.quote(uplinkInterface)).append("\n")
@@ -128,35 +128,42 @@ object ConfigComposer {
         b.append("    HTTP:\n      ports: [80, 8080-8880]\n")
         b.append("    QUIC:\n      ports: [443, 8443]\n")
         b.append("tun:\n")
-        b.append("  enable: true\n")
-        // On Android, sing-tun's `include-uid` rule emits `uidrange 0-<min-1> goto 9010`,
-        // which bypasses UID 0 (mihomo's own system TCP stack listener) and breaks all TCP
-        // handshakes under `mixed`/`system` stacks. Force `gvisor` (full user-space TCP+UDP)
-        // in whitelist mode so selected apps & multi-user clones work reliably while
-        // unselected apps stay completely outside the TUN.
-        val effectiveStack = if (s.perAppEnabled && s.perAppWhitelist) "gvisor" else s.tunStack
-        b.append("  stack: ").append(effectiveStack).append("\n")
-        b.append("  device: mihomo0\n")
-        b.append("  ipv6: true\n")
-        b.append("  auto-route: true\n")
-        b.append("  auto-detect-interface: true\n")
-        b.append("  dns-hijack:\n    - any:53\n")
-        if (s.perAppEnabled && s.perAppWhitelist) {
-            b.append("  include-uid:\n")
-            // When whitelist mode is enabled with no apps selected yet, pin an unused sentinel UID
-            // instead of falling back to global capture so non-selected apps stay completely direct.
-            val uids = s.perAppUids.ifEmpty { setOf(999999) }
-            uids.sorted().forEach { b.append("    - ").append(it).append("\n") }
+        if (vpnMode) {
+            // In non-root VpnService mode, Android creates the TUN descriptor and FhVpnService
+            // attaches it directly to sing_tun.New. Keeping tun.enable=false in YAML ensures
+            // mihomo never tries to open /dev/net/tun or tear down the VPN fd during hot reloads.
+            b.append("  enable: false\n")
         } else {
-            val excluded = if (s.perAppEnabled && !s.perAppWhitelist) {
-                TETHER_EXCLUDE_UIDS + s.perAppUids
+            b.append("  enable: true\n")
+            // On Android, sing-tun's `include-uid` rule emits `uidrange 0-<min-1> goto 9010`,
+            // which bypasses UID 0 (mihomo's own system TCP stack listener) and breaks all TCP
+            // handshakes under `mixed`/`system` stacks. Force `gvisor` (full user-space TCP+UDP)
+            // in whitelist mode so selected apps & multi-user clones work reliably while
+            // unselected apps stay completely outside the TUN.
+            val effectiveStack = if (s.perAppEnabled && s.perAppWhitelist) "gvisor" else s.tunStack
+            b.append("  stack: ").append(effectiveStack).append("\n")
+            b.append("  device: mihomo0\n")
+            b.append("  ipv6: true\n")
+            b.append("  auto-route: true\n")
+            b.append("  auto-detect-interface: true\n")
+            b.append("  dns-hijack:\n    - any:53\n")
+            if (s.perAppEnabled && s.perAppWhitelist) {
+                b.append("  include-uid:\n")
+                // When whitelist mode is enabled with no apps selected yet, pin an unused sentinel UID
+                // instead of falling back to global capture so non-selected apps stay completely direct.
+                val uids = s.perAppUids.ifEmpty { setOf(999999) }
+                uids.sorted().forEach { b.append("    - ").append(it).append("\n") }
             } else {
-                TETHER_EXCLUDE_UIDS
+                val excluded = if (s.perAppEnabled && !s.perAppWhitelist) {
+                    TETHER_EXCLUDE_UIDS + s.perAppUids
+                } else {
+                    TETHER_EXCLUDE_UIDS
+                }
+                b.append("  exclude-uid:\n")
+                excluded.sorted().forEach { b.append("    - ").append(it).append("\n") }
             }
-            b.append("  exclude-uid:\n")
-            excluded.sorted().forEach { b.append("    - ").append(it).append("\n") }
+            b.append("  mtu: ").append(s.mtu).append("\n")
         }
-        b.append("  mtu: ").append(s.mtu).append("\n")
         b.append("dns:\n")
         b.append("  enable: true\n")
         b.append("  listen: 127.0.0.1:1053\n")
@@ -538,10 +545,10 @@ object ConfigComposer {
 
     // ---------------------------------------------------------------- public
 
-    private fun buildConfig(rawNodes: List<Node>, s: ProxySettings, uplinkInterface: String = ""): String {
+    private fun buildConfig(rawNodes: List<Node>, s: ProxySettings, uplinkInterface: String = "", vpnMode: Boolean = false): String {
         val nodes = dedupe(rawNodes)
         val b = StringBuilder()
-        b.append(header(s, uplinkInterface)).append("\n")
+        b.append(header(s, uplinkInterface, vpnMode)).append("\n")
         if (nodes.isEmpty()) {
             b.append("proxies: []\nproxy-groups: []\n")
             b.append("rules:\n  - MATCH,DIRECT\n")
@@ -557,15 +564,15 @@ object ConfigComposer {
         return b.toString()
     }
 
-    fun defaultConfig(s: ProxySettings, uplinkInterface: String = ""): String =
-        buildConfig(emptyList(), s, uplinkInterface)
+    fun defaultConfig(s: ProxySettings, uplinkInterface: String = "", vpnMode: Boolean = false): String =
+        buildConfig(emptyList(), s, uplinkInterface, vpnMode)
 
     /** One profile -> runnable config. Imported configs keep their own rules. */
-    fun compose(raw: String, s: ProxySettings, uplinkInterface: String = ""): String {
+    fun compose(raw: String, s: ProxySettings, uplinkInterface: String = "", vpnMode: Boolean = false): String {
         val text = ShareLinks.expand(raw)
         val isLinks = ShareLinks.looksLikeLinks(text)
         val nodes = nodesOf(text)
-        if (isLinks) return buildConfig(nodes, s, uplinkInterface)
+        if (isLinks) return buildConfig(nodes, s, uplinkInterface, vpnMode)
         if (!Yaml.hasProxies(text) && nodes.isEmpty()) {
             // Provider-only configs still need the same managed rule pipeline. Keeping
             // the original nodes/providers does not make custom or ad rules optional.
@@ -577,13 +584,13 @@ object ConfigComposer {
             if (top.isNotEmpty()) stripped = Yaml.insertRules(stripped, top)
             val bottom = customRules(s.customRulesBottom, target, knownGroups)
             if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)
-            return header(s, uplinkInterface) + "\n" + stripped + "\n"
+            return header(s, uplinkInterface, vpnMode) + "\n" + stripped + "\n"
         }
-        if (nodes.isEmpty()) return buildConfig(emptyList(), s, uplinkInterface)
+        if (nodes.isEmpty()) return buildConfig(emptyList(), s, uplinkInterface, vpnMode)
         val hasGroups = Regex("(?m)^proxy-groups:").containsMatchIn(text)
         if (!hasGroups) {
             // no strategy groups: rebuild from parsed nodes so names stay consistent
-            return buildConfig(nodes, s, uplinkInterface)
+            return buildConfig(nodes, s, uplinkInterface, vpnMode)
         }
         var stripped = tameBackgroundProbes(withProviders(Yaml.stripManaged(text).trim(), s))
         val smart = mutableListOf<String>()
@@ -605,7 +612,7 @@ object ConfigComposer {
         if (extraRules.isNotEmpty()) stripped = Yaml.insertRules(stripped, extraRules)
         val bottom = customRules(s.customRulesBottom, target, knownGroups)
         if (bottom.isNotEmpty()) stripped = Yaml.appendRules(stripped, bottom)
-        return header(s, uplinkInterface) + "\n" + stripped + "\n"
+        return header(s, uplinkInterface, vpnMode) + "\n" + stripped + "\n"
     }
 
     // ---------------------------------------------------------------- offline preview & probe config

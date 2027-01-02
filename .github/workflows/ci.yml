@@ -17,12 +17,17 @@ jobs:
           distribution: temurin
           java-version: "21"
 
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: vpn-core/go.mod
+          cache-dependency-path: vpn-core/go.sum
+
       - name: Android SDK packages
         run: |
           SDKMANAGER="${ANDROID_HOME:-/usr/local/lib/android/sdk}/cmdline-tools/latest/bin/sdkmanager"
           [ -x "$SDKMANAGER" ] || SDKMANAGER="$(command -v sdkmanager)"
           yes | "$SDKMANAGER" --licenses > /dev/null || true
-          "$SDKMANAGER" "platforms;android-36" "build-tools;36.1.0" > /dev/null
+          "$SDKMANAGER" "platforms;android-36" "build-tools;36.1.0" "ndk;27.2.12479018" > /dev/null
 
       - uses: gradle/actions/setup-gradle@v4
 
@@ -34,6 +39,11 @@ jobs:
 
       - name: Dependencies (mihomo + geo)
         run: bash scripts/fetch-deps.sh
+
+      - name: Test and build VPN core (gomobile AAR)
+        run: |
+          (cd vpn-core && go test ./...)
+          bash scripts/build-vpn-core.sh
 
       - name: Unit tests
         env:

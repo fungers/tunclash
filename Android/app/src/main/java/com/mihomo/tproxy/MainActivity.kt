@@ -1,6 +1,7 @@
 package com.mihomo.tproxy
 
 import android.Manifest
+import android.app.Activity
 import android.os.Build
 import android.os.Bundle
 import android.view.HapticFeedbackConstants
@@ -267,6 +268,17 @@ fun AppRoot(
         val snackbar = remember { SnackbarHostState() }
 
         val ctx = LocalContext.current
+        val vpnConsentLauncher = rememberLauncherForActivityResult(
+            ActivityResultContracts.StartActivityForResult()
+        ) { result ->
+            homeVm.onVpnConsentResult(result.resultCode == Activity.RESULT_OK)
+        }
+        LaunchedEffect(homeVm) {
+            homeVm.vpnConsentRequests.collect { intent ->
+                runCatching { vpnConsentLauncher.launch(intent) }
+                    .onFailure { homeVm.onVpnConsentResult(false) }
+            }
+        }
         val notifPermLauncher = rememberLauncherForActivityResult(
             ActivityResultContracts.RequestPermission()
         ) { granted ->
@@ -309,7 +321,7 @@ fun AppRoot(
         }
 
         LaunchedEffect(coreState.ready, profiles.size, cloudState.loggedIn, cloudState.syncing) {
-            if (coreState.ready && coreState.rootOk && !firstRunHandled && profiles.isEmpty() && !cloudState.loggedIn && !cloudState.syncing) {
+            if (coreState.ready && coreState.canRun && !firstRunHandled && profiles.isEmpty() && !cloudState.loggedIn && !cloudState.syncing) {
                 firstRunHandled = true
                 showAdd = true
             }

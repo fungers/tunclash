@@ -13,4 +13,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "MihomoTProxy"
-include(":app")
+include(":app", ":vpn-core")

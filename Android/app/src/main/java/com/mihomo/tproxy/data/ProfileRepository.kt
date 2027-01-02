@@ -58,34 +58,37 @@ class ProfileRepository(
 
     fun composeActive(
         resolveUids: (Set<String>) -> Set<Int>,
-        uplinkInterface: String = ""
-    ): String = composeActive(settingsRepo.settings.value, resolveUids, uplinkInterface)
+        uplinkInterface: String = "",
+        vpnMode: Boolean = false
+    ): String = composeActive(settingsRepo.settings.value, resolveUids, uplinkInterface, vpnMode)
 
     /** Composes a candidate without requiring it to be persisted first. */
     fun composeActive(
         candidate: ProxySettings,
         resolveUids: (Set<String>) -> Set<Int>,
-        uplinkInterface: String = ""
+        uplinkInterface: String = "",
+        vpnMode: Boolean = false
     ): String {
         val raw = candidate
-        val s = if (raw.perAppEnabled) raw.copy(perAppUids = resolveUids(raw.perAppPackages)) else raw
+        val s = if (!vpnMode && raw.perAppEnabled) raw.copy(perAppUids = resolveUids(raw.perAppPackages)) else raw
         val p = settingsRepo.profile(settingsRepo.activeId.value)
         return if (p == null) {
-            ConfigComposer.defaultConfig(s, uplinkInterface)
+            ConfigComposer.defaultConfig(s, uplinkInterface, vpnMode)
         } else {
-            ConfigComposer.compose(p.content, s, uplinkInterface)
+            ConfigComposer.compose(p.content, s, uplinkInterface, vpnMode)
         }
     }
 
     /** Composes a specific profile's final runnable mihomo YAML for inspection. */
     fun composeProfilePreview(
         id: String,
-        resolveUids: (Set<String>) -> Set<Int> = { emptySet() }
+        resolveUids: (Set<String>) -> Set<Int> = { emptySet() },
+        vpnMode: Boolean = false
     ): String? {
         val p = settingsRepo.profile(id) ?: return null
         val raw = settingsRepo.settings.value
-        val s = if (raw.perAppEnabled) raw.copy(perAppUids = resolveUids(raw.perAppPackages)) else raw
-        return ConfigComposer.compose(p.content, s)
+        val s = if (!vpnMode && raw.perAppEnabled) raw.copy(perAppUids = resolveUids(raw.perAppPackages)) else raw
+        return ConfigComposer.compose(p.content, s, vpnMode = vpnMode)
     }
 
     /** Edits a profile's metadata and raw configuration content with validation. */

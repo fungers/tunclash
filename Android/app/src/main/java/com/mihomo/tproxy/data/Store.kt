@@ -68,6 +68,7 @@ class Store(ctx: Context) {
                         }
                     } ?: emptyList(),
                     bootStart = j.optBoolean("bootStart", false),
+                    proxyBackend = j.optString("proxyBackend", "auto"),
                     secret = secret
                 ).also { cachedSettings = it }
             }
@@ -104,6 +105,7 @@ class Store(ctx: Context) {
                     }
                 })
                 j.put("bootStart", normalized.bootStart)
+                j.put("proxyBackend", normalized.proxyBackend)
                 sp.edit().putString("settings", j.toString()).apply()
             }
         }

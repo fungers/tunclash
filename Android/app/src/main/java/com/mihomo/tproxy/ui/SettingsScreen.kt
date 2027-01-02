@@ -245,8 +245,10 @@ fun SettingsScreen(
             )
             ExpressiveListItem(
                 title = "分应用代理",
-                subtitle = if (!s.perAppEnabled) "关闭 · 全部应用走代理（点此挑选应用与多开分身）"
-                else (if (s.perAppWhitelist) "白名单 · 仅选中的 ${s.perAppPackages.size} 个应用走代理"
+                subtitle = if (!s.perAppEnabled) {
+                    if (core.isVpnMode) "关闭 · 全部应用走代理（点此挑选当前空间应用）"
+                    else "关闭 · 全部应用走代理（点此挑选应用与多开分身）"
+                } else (if (s.perAppWhitelist) "白名单 · 仅选中的 ${s.perAppPackages.size} 个应用走代理"
                 else "黑名单 · 选中的 ${s.perAppPackages.size} 个应用直连"),
                 leadingIcon = Icons.Rounded.Apps,
                 position = if (s.perAppEnabled) ExpressiveItemPosition.MIDDLE else ExpressiveItemPosition.LAST,
@@ -264,8 +266,9 @@ fun SettingsScreen(
             )
             if (s.perAppEnabled) {
                 ExpressiveListItem(
-                    title = "管理应用（支持双开 / 三开 / 四开）",
-                    subtitle = "独立勾选主空间与各分身/多开空间的应用",
+                    title = if (core.isVpnMode) "管理应用" else "管理应用（支持双开 / 三开 / 四开）",
+                    subtitle = if (core.isVpnMode) "系统 VPN 模式按包名分流当前用户空间应用"
+                    else "独立勾选主空间与各分身/多开空间的应用",
                     position = ExpressiveItemPosition.MIDDLE,
                     onClick = onOpenApps
                 )
@@ -572,8 +575,26 @@ fun SettingsScreen(
                 }
             )
             ExpressiveListItem(
+                title = "运行模式",
+                subtitle = when {
+                    core.isVpnMode && !core.rootOk -> "系统 VPN 模式（未检测到 Root，点此重新检测或切换）"
+                    core.isVpnMode -> "系统 VPN 模式（已手动切换，无需 Root）"
+                    else -> "Root 透明代理（无 VPN 槽位）"
+                },
+                leadingIcon = Icons.Rounded.Tune,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = { dialog = "backend" },
+                trailing = {
+                    TonalBadge(if (core.isVpnMode) "系统 VPN" else "Root TUN")
+                }
+            )
+            ExpressiveListItem(
                 title = "检查内核更新",
-                subtitle = "当前版本 ${core.version.ifBlank { vm.bundledCoreVersion }}",
+                subtitle = if (core.isVpnMode) {
+                    "内置 VPN 内核 ${core.version.ifBlank { vm.bundledCoreVersion }} · 随应用更新"
+                } else {
+                    "当前版本 ${core.version.ifBlank { vm.bundledCoreVersion }}"
+                },
                 leadingIcon = Icons.Rounded.Update,
                 position = ExpressiveItemPosition.MIDDLE,
                 onClick = { vm.checkCoreUpdate() }
@@ -619,17 +640,30 @@ fun SettingsScreen(
                 position = ExpressiveItemPosition.MIDDLE,
                 onClick = onOpenDiagnostics
             )
-            ExpressiveListItem(
-                title = "开机自启",
-                subtitle = "设备启动完成后自动拉起内核",
-                position = ExpressiveItemPosition.MIDDLE,
-                trailing = {
-                    ExpressiveSwitch(
-                        checked = s.bootStart,
-                        onCheckedChange = { vm.setBootStart(it) }
-                    )
-                }
-            )
+            if (core.isVpnMode) {
+                ExpressiveListItem(
+                    title = "始终开启 VPN（开机自启）",
+                    subtitle = "前往系统 VPN 设置开启「始终开启的 VPN」实现开机自启",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    onClick = {
+                        if (!openVpnSettings(ctx)) {
+                            vm.emitMessage("无法直接打开系统 VPN 设置，请在系统设置中搜索 VPN")
+                        }
+                    }
+                )
+            } else {
+                ExpressiveListItem(
+                    title = "开机自启",
+                    subtitle = "设备启动完成后自动拉起内核",
+                    position = ExpressiveItemPosition.MIDDLE,
+                    trailing = {
+                        ExpressiveSwitch(
+                            checked = s.bootStart,
+                            onCheckedChange = { vm.setBootStart(it) }
+                        )
+                    }
+                )
+            }
             ExpressiveListItem(
                 title = "重启内核",
                 subtitle = "重新生成配置并重启 mihomo",
@@ -793,6 +827,21 @@ fun SettingsScreen(
     }
 
     when (dialog) {
+        "backend" -> ChoiceDialog(
+            "代理运行模式",
+            buildList {
+                add("auto" to "自动（有 Root 优先 Root，无 Root 自动系统 VPN）")
+                add("vpn" to "系统 VPN 模式（无需 Root，走系统 VPN 通道）")
+                if (!core.rootOk) {
+                    add("retry_root" to "重新检测 Root 权限")
+                }
+            },
+            if (s.proxyBackend == "vpn") "vpn" else "auto",
+            { dialog = null }
+        ) { chosen ->
+            if (chosen == "retry_root") vm.retryRoot() else vm.setProxyBackend(chosen)
+        }
+
         "mode" -> ChoiceDialog(
             "默认模式",
             listOf(
@@ -1026,6 +1075,16 @@ private fun dnsLabel(d: String) = when (d) {
     "cf" -> "Cloudflare"
     "custom" -> "自定义"
     else -> "国内优化"
+}
+
+private fun openVpnSettings(ctx: Context): Boolean {
+    val intent = Intent(Settings.ACTION_VPN_SETTINGS).apply {
+        if (ctx !is Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    }
+    return runCatching {
+        ctx.startActivity(intent)
+        true
+    }.getOrDefault(false)
 }
 
 private fun openOverlayPermissionSettings(ctx: Context): Boolean {

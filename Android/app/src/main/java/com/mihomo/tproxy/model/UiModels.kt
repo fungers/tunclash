@@ -6,6 +6,7 @@ import java.util.Locale
 data class CoreUiState(
     val ready: Boolean = false,
     val rootOk: Boolean = false,
+    val activeBackend: String = "root", // "root" | "vpn"
     val installing: String? = null,
     val coreRunning: Boolean = false,
     val paused: Boolean = false,
@@ -15,6 +16,8 @@ data class CoreUiState(
     val version: String = "",
     val lastNetworkEvent: String = ""
 ) {
+    val isVpnMode: Boolean get() = activeBackend == "vpn"
+    val canRun: Boolean get() = rootOk || isVpnMode
     val connected: Boolean get() = coreRunning && !paused
     val useProxyForIp: Boolean get() = connected && mode != "direct"
 }

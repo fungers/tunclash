@@ -1,5 +1,14 @@
 # Changelog
 
+## v1.8.14
+
+- 新增 **无 Root 系统 VPN 模式**：面向未 Root 的安卓手机，基于 Android `VpnService` 与官方 Mihomo 内核 `gomobile` 桥接（`vpn-core`，参考 FlClash v0.9.5 防回环 `socketProtector` 与 `sing_tun` 接管方式），无需 Root 即可直接使用全套代理能力。
+- 原有 **Root 透明代理通道保持零修改**：`RootShell`、`CoreManager`、`ctl.sh` 与内置 Root 内核维持原样，已 Root 设备默认仍走无 VPN 槽位的 Root TUN 透明代理。
+- 新增运行模式自动适配与手动切换：检测到 Root 默认使用 Root 透明代理，未检测到 Root 自动切换至系统 VPN 模式；「设置 → 内核 → 运行模式」支持手动切换（自动 / 系统 VPN 模式）及重新检测 Root。
+- 系统 VPN 模式完整复用了订阅导入编辑、节点选择、离线无 TUN 真测速、规则中心、广告拦截、平台检测、实时流量、内核日志、活跃连接（含 Android 10+ 应用包名识别）、分应用代理（主空间白/黑名单）及切网自动恢复与 Wi-Fi 场景策略。
+- 无 Root 模式下支持系统 VPN 权限统一弹窗（含快捷磁贴与外部自动化入口）、Android 14+ `specialUse` 前台常驻通知与系统「始终开启的 VPN」自启跳转。
+- 开启 `jniLibs` 压缩与 `arm64-v8a` ABI 过滤以控制双模单包 APK 体积，并更新 CI / Release 工作流自动编译打包 `vpn-core`。
+
 ## v1.8.13
 
 - 新增云端账号登录与多设备自动同步（对接 `https://diwx.cn/clash`），支持在设置页和订阅页一键登录，自动双向同步订阅列表、本地节点、当前激活配置、策略组选中节点、自定义规则与常用设置。

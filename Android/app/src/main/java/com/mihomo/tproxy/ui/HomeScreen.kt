@@ -154,9 +154,9 @@ fun HomeScreen(
                 }
             }
 
-            // Root authorization prompt (only visible when Root is missing)
+            // Root authorization prompt (only visible when neither Root nor VPN runtime is available)
             AnimatedVisibility(
-                visible = !state.rootOk && state.ready,
+                visible = !state.canRun && state.ready,
                 enter = expandVertically(ExpressiveMotion.defaultSpatial()) + fadeIn(),
                 exit = shrinkVertically(ExpressiveMotion.defaultSpatial()) + fadeOut()
             ) {
@@ -423,7 +423,7 @@ fun HomeScreen(
                             subtitle = "重新生成并热加载 mihomo 配置",
                             leadingIcon = Icons.Rounded.Refresh,
                             position = ExpressiveItemPosition.MIDDLE,
-                            enabled = state.rootOk,
+                            enabled = state.canRun,
                             onClick = { vm.applySettings(settings) }
                         )
                         ExpressiveListItem(
@@ -537,11 +537,21 @@ private fun HeroIpPowerCard(
     }
 
     val (badgeText, badgeBg, badgeFg, dotColor) = when {
-        !state.rootOk -> Quad("等待 Root", status.dangerContainer, status.onDangerContainer, status.danger)
+        !state.canRun -> Quad("等待权限", status.dangerContainer, status.onDangerContainer, status.danger)
         busy -> Quad("处理中", cs.primaryContainer, cs.onPrimaryContainer, cs.primary)
-        state.connected -> Quad("运行中", status.okContainer, status.onOkContainer, status.ok)
+        state.connected -> Quad(
+            if (state.isVpnMode) "VPN 运行中" else "运行中",
+            status.okContainer,
+            status.onOkContainer,
+            status.ok
+        )
         state.paused -> Quad("已暂停", status.warnContainer, status.onWarnContainer, status.warn)
-        else -> Quad("未运行", flBlockColor(), cs.onSurfaceVariant, cs.outline)
+        else -> Quad(
+            if (state.isVpnMode) "VPN 就绪" else "未运行",
+            flBlockColor(),
+            cs.onSurfaceVariant,
+            cs.outline
+        )
     }
 
     val buttonSize = 90.dp

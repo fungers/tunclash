@@ -38,7 +38,7 @@ class QuickTileService : TileService() {
         scope.launch {
             val container = applicationContext.appContainer
             val running = runCatching {
-                container.coreRepo.core.status()
+                container.coreRepo.isProxyRunning
             }.getOrDefault(false)
             val paused = running && container.settingsRepo.paused.value
             withContext(Dispatchers.Main) {

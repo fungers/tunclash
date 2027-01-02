@@ -7,8 +7,9 @@
 
 > 基于上游 [De4869/tunclash](https://github.com/De4869/tunclash) 持续定制与优化，完整保留原项目 **MIT License** 开源协议。
 
-面向 **已 Root 的安卓手机**（KernelSU / Magisk / APatch / SukiSU）的 mihomo 透明代理方案：
-**原生 Compose App + mihomo（Clash.Meta）内核 + Root 级 TUN 透明接管**，不占用系统 VPN 槽位，状态栏不出现 VPN 图标，也不会被常规检测 VPN 的应用识别。
+面向 **已 Root 与未 Root 安卓手机** 的双模 mihomo 代理客户端：
+- **已 Root 设备（默认，KernelSU / Magisk / APatch / SukiSU）**：原生 Compose App + mihomo（Clash.Meta）内核 + Root 级 TUN 透明接管，不占用系统 VPN 槽位，状态栏不出现 VPN 图标，也不会被常规检测 VPN 的应用识别。
+- **未 Root 设备（自动切换，支持手动切换）**：原生 Android `VpnService` + 内嵌官方 mihomo 内核（`gomobile` 桥接 + 防回环保护），无需 Root 即可无缝使用全套功能。
 
 ---
 
@@ -17,7 +18,7 @@
 | 能力 | 说明 |
 |---|---|
 | **mihomo 内核** | 随构建拉取最新 arm64 release（当前 v1.19.x），支持 VLESS / VMess / Trojan / Shadowsocks / Hysteria2 / TUIC / AnyTLS / WireGuard 等全部主流协议，支持 App 内一键升级与失败自动回滚 |
-| **无 VPN 槽位** | 通过 `/dev/net/tun` + 策略路由接管流量，不创建 VpnService，不显示 VPN 图标 |
+| **双模运行（Root TUN / 系统 VPN）** | 有 Root 默认走 `/dev/net/tun` + 策略路由，不占用 VPN 槽位、不显示 VPN 图标；无 Root 自动启用系统 `VpnService` + 内嵌官方 mihomo 内核，支持在设置中自由切换 |
 | **离线节点与按需真测速** | 关闭代理时照样完整展示节点与策略组（含 `proxy-providers` 扩展节点）；关代理点测速时按需在隔离端口拉起**无 TUN 纯测速引擎**（不建网卡、不改路由、不影响上网与热点），测完闲置 30 秒或切后台自动退出，零后台残留 |
 | **切订阅 / 切节点秒响应** | 切换订阅立即刷新节点列表无需苦等；切换节点与出站模式秒更新界面并主动断开旧长连接（HTTP/2、QUIC），离线选节点开代理自动同步生效 |
 | **分应用代理（支持多开/分身）** | 支持「仅选中走代理（白名单） / 仅选中直连（黑名单） / 全部应用」；通过 Root 扫描全系统多用户空间，支持双开 / 三开 / 四开应用独立勾选；列表按需代理程度智能排序；白名单模式自动使用 `gvisor` 栈，未勾选应用与热点完全直连不进内核 |
@@ -55,7 +56,8 @@
 ```text
 tunclash/
 ├─ Android/       FhClash 安卓客户端源码（Kotlin + Jetpack Compose）
-├─ scripts/       fetch-deps.sh（拉取内核与 geo 数据）、check-docs.sh（文档校验）
+├─ vpn-core/      无 Root 系统 VPN 模式 Go 桥接模块（官方 mihomo + gomobile）
+├─ scripts/       fetch-deps.sh（拉取内核与 geo）、build-vpn-core.sh（编译 VPN 内核）、check-docs.sh（文档校验）
 ├─ docs/          演示截图与文档资源
 └─ .github/       CI 校验与 Release 正式签名发布工作流
 ```

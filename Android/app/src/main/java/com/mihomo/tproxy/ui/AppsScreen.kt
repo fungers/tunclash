@@ -82,6 +82,7 @@ fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
     var userFilter by remember { mutableIntStateOf(-1) }
 
     val s by vm.settings.collectAsStateWithLifecycle()
+    val core by vm.coreState.collectAsStateWithLifecycle()
     var enabled by remember(s.perAppEnabled) { mutableStateOf(s.perAppEnabled) }
     var whitelist by remember(s.perAppWhitelist) { mutableStateOf(s.perAppWhitelist) }
     var selected by remember(s.perAppPackages) { mutableStateOf(s.perAppPackages) }
@@ -108,7 +109,7 @@ fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
     BackHandler { saveAndExit() }
 
     val subtitle = when {
-        !enabled -> "全部应用走代理（未启用分应用）"
+        !enabled -> if (core.isVpnMode) "全部应用走代理（系统 VPN 模式）" else "全部应用走代理（未启用分应用）"
         whitelist -> "白名单：仅选中的 ${selected.size} 个应用走代理，其余完全直连"
         else -> "黑名单：选中的 ${selected.size} 个应用直连，其余走代理"
     }
@@ -162,7 +163,12 @@ fun AppsScreen(vm: SettingsViewModel, onBack: () -> Unit) {
         TextField(
             value = query,
             onValueChange = { query = it },
-            placeholder = { Text("搜索应用名、包名、分身或 UID", style = MaterialTheme.typography.bodyMedium) },
+            placeholder = {
+                Text(
+                    if (core.isVpnMode) "搜索应用名或包名" else "搜索应用名、包名、分身或 UID",
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
             leadingIcon = { Icon(Icons.Rounded.Search, contentDescription = null, modifier = Modifier.size(19.dp)) },
             trailingIcon = {
                 if (query.isNotEmpty()) {

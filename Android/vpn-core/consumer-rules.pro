@@ -1,0 +1,2 @@
+-keep class com.mihomo.tproxy.vpn.bridge.** { *; }
+-keep class go.** { *; }

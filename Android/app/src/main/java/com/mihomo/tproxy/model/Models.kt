@@ -54,6 +54,7 @@ data class ProxySettings(
     val customRulesTop: String = "",
     val customRulesBottom: String = "",
     val bootStart: Boolean = false,
+    val proxyBackend: String = "auto",        // auto | root | vpn (device-local, excluded from cloud sync)
     val secret: String = "mihomo-tproxy"
 )
 

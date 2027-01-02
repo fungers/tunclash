@@ -672,12 +672,20 @@ fun StatusPill(state: CoreUiState) {
     val status = LocalStatusColors.current
     val cs = MaterialTheme.colorScheme
     val (label, bg, fg) = when {
-        !state.rootOk -> Triple("无 Root", status.dangerContainer, status.onDangerContainer)
+        !state.canRun -> Triple("无 Root", status.dangerContainer, status.onDangerContainer)
         state.installing != null -> Triple("初始化", status.warnContainer, status.onWarnContainer)
-        !state.coreRunning -> Triple("未运行", cs.surfaceContainerHigh, cs.onSurfaceVariant)
+        !state.coreRunning -> Triple(
+            if (state.isVpnMode) "VPN 模式" else "未运行",
+            cs.surfaceContainerHigh,
+            cs.onSurfaceVariant
+        )
         state.paused -> Triple("已暂停", status.warnContainer, status.onWarnContainer)
         state.mode == "direct" -> Triple("直连", cs.tertiaryContainer, cs.onTertiaryContainer)
-        else -> Triple("运行中", status.okContainer, status.onOkContainer)
+        else -> Triple(
+            if (state.isVpnMode) "VPN 运行中" else "运行中",
+            status.okContainer,
+            status.onOkContainer
+        )
     }
     Row(
         modifier = Modifier

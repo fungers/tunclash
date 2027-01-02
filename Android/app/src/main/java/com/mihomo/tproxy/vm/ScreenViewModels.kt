@@ -1,5 +1,6 @@
 package com.mihomo.tproxy.vm
 
+import android.content.Intent
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -52,12 +53,14 @@ class HomeViewModel(
     val settings: StateFlow<ProxySettings> = settingsRepo.settings
     val cloudState: StateFlow<CloudSyncUiState> = cloudSyncRepo.uiState
     val messages: SharedFlow<String> = coreRepo.messages
+    val vpnConsentRequests: SharedFlow<Intent> = coreRepo.vpnConsentRequests
 
     fun setForeground(active: Boolean) {
         coreRepo.setForeground(active)
         if (active) cloudSyncRepo.onAppForeground()
     }
     fun toggleProxy() = coreRepo.toggleProxy()
+    fun onVpnConsentResult(granted: Boolean) = coreRepo.onVpnConsentResult(granted)
     fun setMode(mode: String) = coreRepo.setMode(mode)
     fun speedTestAll() = coreRepo.speedTestAll()
     fun cancelSpeedTest() = coreRepo.cancelSpeedTest()
@@ -180,7 +183,7 @@ class SubsViewModel(
     }
 
     fun composedConfigFor(id: String): String =
-        profileRepo.composeProfilePreview(id).orEmpty()
+        profileRepo.composeProfilePreview(id, vpnMode = coreRepo.isVpnBackend).orEmpty()
 
     fun saveProfileEdit(
         id: String,
@@ -265,6 +268,8 @@ class SettingsViewModel(
     fun setCloudAutoSync(enabled: Boolean) = cloudSyncRepo.setAutoSync(enabled)
 
     fun setMode(mode: String) = coreRepo.setMode(mode)
+    fun setProxyBackend(preference: String) = coreRepo.setProxyBackend(preference)
+    fun retryRoot() = coreRepo.retryRoot()
 
     fun setTheme(mode: String) {
         settingsRepo.updateSettings(settingsRepo.settings.value.copy(themeMode = mode))
