@@ -184,8 +184,6 @@ try {
 
     if ($method === 'GET' && $route === '/auth/sessions') {
         $auth = clash_require_auth($pdo);
-        // Ensure legacy rows are normalized & deduplicated cleanly on read
-        clash_dedupe_sessions($pdo, $auth['userId']);
         $stmt = $pdo->prepare(<<<'SQL'
 SELECT id, device_id, device_name, device_key, device_alias, mode_tag,
        platform, last_ip, ip_history_json, last_seen_at, created_at
@@ -349,24 +347,25 @@ SQL);
         }
 
         $now = clash_now_ms();
-        $pdo->exec('BEGIN IMMEDIATE');
-        try {
-            clash_ensure_sync_row($pdo, $auth['userId']);
-            $stmt = $pdo->prepare('SELECT revision FROM sync_states WHERE user_id = :uid LIMIT 1');
-            $stmt->execute([':uid' => $auth['userId']]);
-            $currentRev = (int) $stmt->fetchColumn();
+        $result = clash_db_retry(function () use (
+            $pdo, $auth, $force, $baseRevision, $now, $profiles, $deletedProfiles,
+            $activeId, $activeUpdatedAt, $selectedNodes, $selectionsUpdatedAt, $settings, $settingsUpdatedAt
+        ) {
+            $pdo->exec('BEGIN IMMEDIATE');
+            try {
+                clash_ensure_sync_row($pdo, $auth['userId']);
+                $stmt = $pdo->prepare('SELECT revision FROM sync_states WHERE user_id = :uid LIMIT 1');
+                $stmt->execute([':uid' => $auth['userId']]);
+                $currentRev = (int) $stmt->fetchColumn();
 
-            if (!$force && $baseRevision >= 0 && $currentRev > $baseRevision) {
-                $pdo->exec('ROLLBACK');
-                $latest = clash_read_sync_snapshot($pdo, $auth['userId']);
-                clash_json_error(409, '云端配置已有更新版本，请先合并同步', [
-                    'code' => 'REVISION_CONFLICT',
-                    'serverSnapshot' => $latest,
-                ]);
-            }
+                if (!$force && $baseRevision >= 0 && $currentRev > $baseRevision) {
+                    $pdo->exec('ROLLBACK');
+                    $latest = clash_read_sync_snapshot($pdo, $auth['userId']);
+                    return ['conflict' => true, 'latest' => $latest];
+                }
 
-            $nextRev = $currentRev + 1;
-            $upd = $pdo->prepare(<<<'SQL'
+                $nextRev = $currentRev + 1;
+                $upd = $pdo->prepare(<<<'SQL'
 UPDATE sync_states
 SET revision = :rev,
     updated_at = :now,
@@ -381,41 +380,51 @@ SET revision = :rev,
     settings_updated_at = :set_at
 WHERE user_id = :uid
 SQL);
-            $upd->execute([
-                ':rev' => $nextRev,
-                ':now' => $now,
-                ':dev' => $auth['deviceName'],
-                ':profiles' => json_encode($profiles, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                ':deleted' => json_encode((object) $deletedProfiles, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                ':active_id' => $activeId,
-                ':active_at' => $activeUpdatedAt > 0 ? $activeUpdatedAt : $now,
-                ':selected' => json_encode((object) $selectedNodes, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                ':sel_at' => $selectionsUpdatedAt > 0 ? $selectionsUpdatedAt : $now,
-                ':settings' => json_encode((object) $settings, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-                ':set_at' => $settingsUpdatedAt > 0 ? $settingsUpdatedAt : $now,
-                ':uid' => $auth['userId'],
-            ]);
-            $pdo->exec('COMMIT');
-
-            $totalNodes = 0;
-            foreach ($profiles as $p) {
-                $totalNodes += (int) ($p['nodeCount'] ?? 0);
+                $upd->execute([
+                    ':rev' => $nextRev,
+                    ':now' => $now,
+                    ':dev' => $auth['deviceName'],
+                    ':profiles' => json_encode($profiles, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ':deleted' => json_encode((object) $deletedProfiles, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ':active_id' => $activeId,
+                    ':active_at' => $activeUpdatedAt > 0 ? $activeUpdatedAt : $now,
+                    ':selected' => json_encode((object) $selectedNodes, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ':sel_at' => $selectionsUpdatedAt > 0 ? $selectionsUpdatedAt : $now,
+                    ':settings' => json_encode((object) $settings, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ':set_at' => $settingsUpdatedAt > 0 ? $settingsUpdatedAt : $now,
+                    ':uid' => $auth['userId'],
+                ]);
+                $pdo->exec('COMMIT');
+                return ['conflict' => false, 'revision' => $nextRev];
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->exec('ROLLBACK');
+                }
+                throw $e;
             }
-            $summary = "同步上传 " . count($profiles) . " 个配置（共 {$totalNodes} 个节点）";
-            clash_log_event($pdo, $auth['userId'], 'sync_push', $auth['deviceName'], $auth['ip'], $summary);
+        });
 
-            clash_json_ok([
-                'revision' => $nextRev,
-                'updatedAt' => $now,
-                'updatedByDevice' => $auth['deviceName'],
-                'profileCount' => count($profiles),
+        if (!empty($result['conflict'])) {
+            clash_json_error(409, '云端配置已有更新版本，请先合并同步', [
+                'code' => 'REVISION_CONFLICT',
+                'serverSnapshot' => $result['latest'],
             ]);
-        } catch (Throwable $e) {
-            if ($pdo->inTransaction()) {
-                $pdo->exec('ROLLBACK');
-            }
-            throw $e;
         }
+        $nextRev = (int) $result['revision'];
+
+        $totalNodes = 0;
+        foreach ($profiles as $p) {
+            $totalNodes += (int) ($p['nodeCount'] ?? 0);
+        }
+        $summary = '同步上传 ' . count($profiles) . " 个配置（共 {$totalNodes} 个节点）";
+        clash_log_event($pdo, $auth['userId'], 'sync_push', $auth['deviceName'], $auth['ip'], $summary);
+
+        clash_json_ok([
+            'revision' => $nextRev,
+            'updatedAt' => $now,
+            'updatedByDevice' => $auth['deviceName'],
+            'profileCount' => count($profiles),
+        ]);
     }
 
     if ($method === 'POST' && $route === '/web/fetch-sub') {
@@ -432,7 +441,6 @@ SQL);
     // ---------- Admin routes ----------
     if ($method === 'GET' && $route === '/admin/overview') {
         clash_require_auth($pdo, true);
-        clash_dedupe_sessions($pdo);
         $now = clash_now_ms();
         $totalUsers = (int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn();
         $enabledUsers = (int) $pdo->query('SELECT COUNT(*) FROM users WHERE enabled = 1')->fetchColumn();
@@ -454,7 +462,6 @@ SQL);
 
     if ($method === 'GET' && $route === '/admin/users') {
         clash_require_auth($pdo, true);
-        clash_dedupe_sessions($pdo);
         $now = clash_now_ms();
         $stmt = $pdo->prepare(<<<'SQL'
 SELECT u.id, u.username, u.role, u.enabled, u.created_at, u.updated_at,

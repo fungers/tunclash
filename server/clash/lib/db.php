@@ -3,15 +3,43 @@ declare(strict_types=1);
 
 /**
  * SQLite database helper for FhClash Cloud Sync (diwx.cn/clash).
- * Stores all data inside ./data/clash.sqlite (blocked from public web access by Nginx).
+ * Uses PRAGMA busy_timeout + user_version schema gating so normal requests
+ * never contend on DDL / WAL-switch locks under concurrent requests.
  */
 
-const CLASH_SYNC_VERSION = '1.2.0';
+const CLASH_SYNC_VERSION = '1.2.1';
+const CLASH_SCHEMA_VERSION = 2;
 const CLASH_DATA_DIR = __DIR__ . '/../data';
 const CLASH_DB_PATH = CLASH_DATA_DIR . '/clash.sqlite';
 
 function clash_now_ms(): int {
     return (int) floor(microtime(true) * 1000);
+}
+
+function clash_is_busy_exception(Throwable $e): bool {
+    $msg = strtolower($e->getMessage());
+    return strpos($msg, 'database is locked') !== false
+        || strpos($msg, 'database table is locked') !== false
+        || strpos($msg, 'database is busy') !== false;
+}
+
+/**
+ * Runs a DB callback with short exponential backoff if SQLite transiently reports SQLITE_BUSY.
+ */
+function clash_db_retry(callable $fn, int $maxAttempts = 5) {
+    $delayUs = 60_000; // 60ms
+    for ($i = 1; $i <= $maxAttempts; $i++) {
+        try {
+            return $fn();
+        } catch (Throwable $e) {
+            if ($i >= $maxAttempts || !clash_is_busy_exception($e)) {
+                throw $e;
+            }
+            usleep($delayUs);
+            $delayUs = min($delayUs * 2, 400_000);
+        }
+    }
+    return null;
 }
 
 function clash_db(): PDO {
@@ -29,14 +57,24 @@ function clash_db(): PDO {
     $pdo = new PDO('sqlite:' . CLASH_DB_PATH, null, null, [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC,
-        PDO::ATTR_TIMEOUT => 10,
+        PDO::ATTR_TIMEOUT => 15,
     ]);
 
-    $pdo->exec('PRAGMA journal_mode = WAL;');
-    $pdo->exec('PRAGMA synchronous = NORMAL;');
+    // Always set busy_timeout FIRST before any read or write!
+    $pdo->exec('PRAGMA busy_timeout = 10000;');
     $pdo->exec('PRAGMA foreign_keys = ON;');
 
-    clash_migrate($pdo);
+    // Only touch WAL / DDL schema migration when user_version is behind.
+    $curVer = (int) $pdo->query('PRAGMA user_version')->fetchColumn();
+    if ($curVer < CLASH_SCHEMA_VERSION) {
+        clash_db_retry(function () use ($pdo): void {
+            $pdo->exec('PRAGMA journal_mode = WAL;');
+            $pdo->exec('PRAGMA synchronous = NORMAL;');
+            clash_migrate($pdo);
+            $pdo->exec('PRAGMA user_version = ' . CLASH_SCHEMA_VERSION . ';');
+        });
+    }
+
     return $pdo;
 }
 
@@ -129,7 +167,6 @@ CREATE TABLE IF NOT EXISTS login_attempts (
 CREATE INDEX IF NOT EXISTS idx_login_attempts_key ON login_attempts(key_hash, attempted_at);
 SQL);
 
-    // Non-destructive column migrations for existing deployments
     $sessCols = clash_table_columns($pdo, 'sessions');
     if (!isset($sessCols['device_key'])) {
         $pdo->exec("ALTER TABLE sessions ADD COLUMN device_key TEXT NOT NULL DEFAULT ''");
@@ -147,32 +184,40 @@ SQL);
 }
 
 function clash_ensure_sync_row(PDO $pdo, int $userId): void {
-    $stmt = $pdo->prepare('INSERT OR IGNORE INTO sync_states (user_id) VALUES (:uid)');
-    $stmt->execute([':uid' => $userId]);
+    $check = $pdo->prepare('SELECT 1 FROM sync_states WHERE user_id = :uid LIMIT 1');
+    $check->execute([':uid' => $userId]);
+    if ($check->fetchColumn()) {
+        return;
+    }
+    clash_db_retry(function () use ($pdo, $userId): void {
+        $stmt = $pdo->prepare('INSERT OR IGNORE INTO sync_states (user_id) VALUES (:uid)');
+        $stmt->execute([':uid' => $userId]);
+    });
 }
 
 function clash_log_event(PDO $pdo, int $userId, string $action, string $deviceName, string $ip, string $detail): void {
     try {
-        $stmt = $pdo->prepare(<<<'SQL'
+        clash_db_retry(function () use ($pdo, $userId, $action, $deviceName, $ip, $detail): void {
+            $stmt = $pdo->prepare(<<<'SQL'
 INSERT INTO sync_logs (user_id, action, device_name, ip, detail, created_at)
 VALUES (:uid, :act, :dev, :ip, :detail, :t)
 SQL);
-        $stmt->execute([
-            ':uid' => $userId,
-            ':act' => substr($action, 0, 32),
-            ':dev' => substr($deviceName, 0, 120),
-            ':ip' => substr($ip, 0, 64),
-            ':detail' => substr($detail, 0, 300),
-            ':t' => clash_now_ms(),
-        ]);
-        // Keep only the latest 40 logs per user so SQLite stays tiny.
-        $pdo->prepare(<<<'SQL'
+            $stmt->execute([
+                ':uid' => $userId,
+                ':act' => substr($action, 0, 32),
+                ':dev' => substr($deviceName, 0, 120),
+                ':ip' => substr($ip, 0, 64),
+                ':detail' => substr($detail, 0, 300),
+                ':t' => clash_now_ms(),
+            ]);
+            $pdo->prepare(<<<'SQL'
 DELETE FROM sync_logs
 WHERE user_id = :uid
   AND id NOT IN (
       SELECT id FROM sync_logs WHERE user_id = :uid2 ORDER BY id DESC LIMIT 40
   )
 SQL)->execute([':uid' => $userId, ':uid2' => $userId]);
+        }, 3);
     } catch (Throwable $e) {
         // Logging must never break primary API flow.
     }

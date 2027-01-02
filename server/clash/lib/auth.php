@@ -380,7 +380,7 @@ function clash_require_auth(PDO $pdo, bool $requireAdmin = false): array {
     $hash = clash_token_hash($token);
     $stmt = $pdo->prepare(<<<'SQL'
 SELECT s.id AS session_id, s.device_id, s.device_name, s.device_key, s.device_alias, s.mode_tag,
-       s.platform, s.last_ip, s.ip_history_json, s.expires_at,
+       s.platform, s.last_ip, s.ip_history_json, s.last_seen_at, s.expires_at,
        u.id AS user_id, u.username, u.role, u.enabled, u.created_at
 FROM sessions s
 JOIN users u ON u.id = s.user_id
@@ -393,7 +393,9 @@ SQL);
         clash_json_error(401, '登录凭证无效或已在其他设备退出，请重新登录');
     }
     if ((int) $row['expires_at'] < $now) {
-        $pdo->prepare('DELETE FROM sessions WHERE id = :sid')->execute([':sid' => (int) $row['session_id']]);
+        run_ignore_busy(function () use ($pdo, $row): void {
+            $pdo->prepare('DELETE FROM sessions WHERE id = :sid')->execute([':sid' => (int) $row['session_id']]);
+        });
         clash_json_error(401, '登录已过期，请重新登录');
     }
     if ((int) $row['enabled'] !== 1) {
@@ -404,18 +406,24 @@ SQL);
     }
 
     $curIp = clash_client_ip();
-    $hist = json_decode((string) ($row['ip_history_json'] ?? '[]'), true);
-    if (!is_array($hist)) $hist = [];
-    $nextHist = clash_merge_ip_history($hist, $curIp);
-
-    // Refresh last_seen_at and record IP switches on the same session without creating duplicates
-    $pdo->prepare('UPDATE sessions SET last_seen_at = :seen, last_ip = :ip, ip_history_json = :ips WHERE id = :sid')
-        ->execute([
-            ':seen' => $now,
-            ':ip' => $curIp,
-            ':ips' => json_encode($nextHist, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
-            ':sid' => (int) $row['session_id'],
-        ]);
+    $prevIp = (string) ($row['last_ip'] ?? '');
+    $prevSeen = (int) ($row['last_seen_at'] ?? 0);
+    // Throttle heartbeat writes: skip UPDATE when IP hasn't changed and last_seen_at is < 60s old.
+    // Eliminates SQLite write lock contention when the web UI loads several read endpoints concurrently.
+    if ($curIp !== $prevIp || ($now - $prevSeen) >= 60_000) {
+        $hist = json_decode((string) ($row['ip_history_json'] ?? '[]'), true);
+        if (!is_array($hist)) $hist = [];
+        $nextHist = clash_merge_ip_history($hist, $curIp);
+        run_ignore_busy(function () use ($pdo, $now, $curIp, $nextHist, $row): void {
+            $pdo->prepare('UPDATE sessions SET last_seen_at = :seen, last_ip = :ip, ip_history_json = :ips WHERE id = :sid')
+                ->execute([
+                    ':seen' => $now,
+                    ':ip' => $curIp,
+                    ':ips' => json_encode($nextHist, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ':sid' => (int) $row['session_id'],
+                ]);
+        });
+    }
 
     $alias = trim((string) ($row['device_alias'] ?? ''));
     $baseName = (string) $row['device_name'];
@@ -435,6 +443,16 @@ SQL);
         'role' => (string) $row['role'],
         'ip' => $curIp,
     ];
+}
+
+function run_ignore_busy(callable $fn): void {
+    try {
+        clash_db_retry($fn, 3);
+    } catch (Throwable $e) {
+        if (!clash_is_busy_exception($e)) {
+            error_log('[FhClashSync] ' . $e->getMessage());
+        }
+    }
 }
 
 function clash_validate_username(string $username): string {
