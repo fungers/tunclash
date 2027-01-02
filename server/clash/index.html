@@ -319,6 +319,31 @@
   }
   .node-chip-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .node-chip-type { font-size: 11px; color: var(--muted); text-transform: uppercase; }
+  .node-pick {
+    display: flex; align-items: center; gap: 9px; padding: 8px 10px;
+    border-radius: 11px; background: var(--surface-2); border: 1px solid var(--border);
+    cursor: pointer; transition: border-color .12s, background .12s; user-select: none;
+  }
+  .node-pick:hover { border-color: var(--primary); }
+  .node-pick.checked { border-color: var(--primary); background: var(--primary-soft); }
+  .node-pick input[type="checkbox"] { width: 16px; height: 16px; accent-color: var(--primary); flex-shrink: 0; margin: 0; cursor: pointer; }
+  .sub-tabs { display: flex; gap: 6px; margin-bottom: 14px; flex-wrap: wrap; }
+  .sub-tab {
+    border: 1px solid var(--border); background: var(--surface-2); color: var(--muted);
+    padding: 6px 13px; border-radius: 10px; font: inherit; font-size: 13px; font-weight: 600; cursor: pointer;
+  }
+  .sub-tab.active { background: var(--primary); color: #fff; border-color: var(--primary); }
+  .assign-section {
+    border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px;
+    background: var(--surface-2); margin-bottom: 16px;
+  }
+  .assign-section-title { font-size: 13px; font-weight: 700; margin: 0 0 10px; display: flex; align-items: center; justify-content: space-between; }
+  .mini-profile-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap;
+    padding: 9px 12px; border-radius: 11px; background: var(--surface); border: 1px solid var(--border);
+    margin-bottom: 7px; font-size: 13px;
+  }
+  .mini-profile-row:last-child { margin-bottom: 0; }
 
   /* Modals */
   .modal-mask {
@@ -697,6 +722,113 @@
   </div>
 </div>
 
+<!-- Assign Nodes to User Modal (Admin) -->
+<div id="assignModal" class="modal-mask hidden">
+  <div class="modal" style="max-width:780px;">
+    <div class="modal-head">
+      <h3 id="assignModalTitle">给用户分配节点</h3>
+      <button class="btn btn-soft btn-sm" onclick="closeModal('assignModal')">关闭</button>
+    </div>
+    <input type="hidden" id="assignUid" />
+
+    <!-- Current profiles owned by target user -->
+    <div class="assign-section">
+      <div class="assign-section-title">
+        <span>该用户当前云端配置</span>
+        <span id="assignCurCount" class="pill" style="padding:1px 8px;font-size:11px;">0 个</span>
+      </div>
+      <div id="assignUserProfiles"></div>
+    </div>
+
+    <!-- Assign new nodes/profile -->
+    <div class="assign-section" style="margin-bottom:0;background:var(--surface);">
+      <div class="assign-section-title">
+        <span>分配新节点 / 配置（用户手机切回前台自动同步）</span>
+      </div>
+      <div class="sub-tabs">
+        <button type="button" class="sub-tab active" data-amode="mine" onclick="switchAssignMode('mine')">从我的配置挑选</button>
+        <button type="button" class="sub-tab" data-amode="url" onclick="switchAssignMode('url')">贴订阅链接</button>
+        <button type="button" class="sub-tab" data-amode="raw" onclick="switchAssignMode('raw')">贴节点 / YAML</button>
+      </div>
+
+      <!-- Mode 1: Pick from admin's own profiles -->
+      <div id="assignPane-mine">
+        <div class="grid-2">
+          <div class="field">
+            <label>选择管理员的源配置</label>
+            <select id="assignSourceSelect" onchange="onAssignSourceChange()"></select>
+          </div>
+          <div class="field">
+            <label>分配粒度</label>
+            <select id="assignPickScope" onchange="onAssignScopeChange()">
+              <option value="pick">挑选指定节点（仅下发勾选节点，不暴露原订阅）</option>
+              <option value="all">整份配置复制分配</option>
+            </select>
+          </div>
+        </div>
+        <div id="assignNodePickerWrap">
+          <div class="field">
+            <label>
+              <span>勾选要分配给该用户的节点 · 已选 <strong id="assignPickedCount">0</strong> / <span id="assignTotalPickCount">0</span></span>
+              <span class="actions" style="gap:4px;">
+                <button type="button" class="btn btn-soft btn-xs" onclick="pickAllAssignNodes(true)">全选</button>
+                <button type="button" class="btn btn-soft btn-xs" onclick="invertAssignNodes()">反选</button>
+                <button type="button" class="btn btn-soft btn-xs" onclick="pickAllAssignNodes(false)">清空</button>
+              </span>
+            </label>
+            <input id="assignNodeSearch" type="search" placeholder="搜索节点名称或协议..." style="margin-bottom:8px;padding:7px 11px;font-size:13px;" oninput="renderAssignNodePicker()" />
+            <div id="assignNodeGrid" class="node-grid" style="max-height:240px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Mode 2: Subscription URL -->
+      <div id="assignPane-url" class="hidden">
+        <div class="field">
+          <label>订阅链接（点击分配后由服务器直接拉取并写入该用户云端）</label>
+          <input id="assignSubUrl" type="url" placeholder="https://..." />
+        </div>
+      </div>
+
+      <!-- Mode 3: Paste raw links or YAML -->
+      <div id="assignPane-raw" class="hidden">
+        <div class="field">
+          <label>
+            <span>节点分享链接或 Clash YAML</span>
+            <label class="btn btn-soft btn-xs" style="margin:0;cursor:pointer;">
+              导入本地文件
+              <input type="file" accept=".yaml,.yml,.txt,.conf" style="display:none;" onchange="importAssignLocalFile(this)" />
+            </label>
+          </label>
+          <textarea id="assignRawContent" rows="7" placeholder="粘贴 vless:// / vmess:// / ss:// / trojan:// / hy2:// 链接（每行一条）或 Clash YAML"></textarea>
+        </div>
+      </div>
+
+      <div class="grid-2" style="margin-top:8px;">
+        <div class="field" style="margin-bottom:0;">
+          <label>分配后在用户端显示的配置名称</label>
+          <input id="assignTargetName" type="text" placeholder="如：专属高速节点" />
+        </div>
+        <div style="display:flex;flex-direction:column;gap:8px;justify-content:flex-end;">
+          <div class="switch-row" style="padding:8px 12px;">
+            <span style="font-size:13px;">设为该用户当前使用配置</span>
+            <input id="assignSetActive" type="checkbox" checked />
+          </div>
+          <div class="switch-row" style="padding:8px 12px;">
+            <span style="font-size:13px;">若已有同名配置则直接更新</span>
+            <input id="assignReplaceSame" type="checkbox" checked />
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="modal-foot">
+      <button class="btn btn-soft" onclick="closeModal('assignModal')">取消</button>
+      <button id="assignSubmitBtn" class="btn btn-primary" onclick="submitAssignProfile()">立即分配给该用户</button>
+    </div>
+  </div>
+</div>
+
 <!-- Create User Modal -->
 <div id="createUserModal" class="modal-mask hidden">
   <div class="modal" style="max-width:440px;">
@@ -784,6 +916,15 @@ let state = {
   overview: null,
   previewNodes: [],
   expandedIpDevices: {},
+  assign: {
+    userId: 0,
+    username: '',
+    mode: 'mine',
+    userProfiles: [],
+    sourceNodes: [],
+    sourceKind: 'yaml',
+    selectedIndices: new Set(),
+  },
 };
 
 // ---------- Theme ----------
@@ -1173,43 +1314,63 @@ function parseNodesFromContent(content) {
         }
         if (!name) name = line.slice(0, 42);
       }
-      nodes.push({ name: name.trim() || proto, type: proto });
+      nodes.push({ name: name.trim() || proto, type: proto, format: 'link', raw: line });
     }
     return nodes;
   }
-  // Parse YAML proxies section
+  // Parse YAML proxies section preserving exact raw block per proxy so admin can pick & extract losslessly
   const m = trimmed.match(/^proxies:\s*$/m);
   if (m) {
     const after = trimmed.slice(m.index + m[0].length);
     const lines = after.split(/\r?\n/);
     let cur = null;
+    const flushCur = () => {
+      if (cur && (cur.name || cur.type || cur.rawLines.length)) {
+        nodes.push({
+          name: cur.name || '节点',
+          type: cur.type || 'PROXY',
+          format: 'yaml',
+          raw: cur.rawLines.join('\n'),
+        });
+      }
+      cur = null;
+    };
     for (const line of lines) {
       if (/^[A-Za-z0-9_-]+:/.test(line)) break;
       const inline = line.match(/^\s*-\s*\{(.+)\}\s*$/);
       if (inline) {
+        flushCur();
         const nm = inline[1].match(/name\s*:\s*["']?([^,"'}]+)["']?/);
         const tp = inline[1].match(/type\s*:\s*["']?([^,"'}]+)["']?/);
-        nodes.push({ name: (nm ? nm[1] : '节点').trim(), type: (tp ? tp[1] : 'PROXY').trim() });
-        cur = null;
+        nodes.push({
+          name: (nm ? nm[1] : '节点').trim(),
+          type: (tp ? tp[1] : 'PROXY').trim(),
+          format: 'yaml',
+          raw: line,
+        });
         continue;
       }
-      const startItem = line.match(/^\s*-\s+([A-Za-z0-9_-]+)\s*:\s*(.+)$/);
+      const startItem = line.match(/^\s*-\s+([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
       if (startItem) {
-        if (cur) nodes.push(cur);
-        cur = { name: '', type: '' };
+        flushCur();
+        cur = { name: '', type: '', rawLines: [line] };
         const k = startItem[1].toLowerCase(), v = startItem[2].trim().replace(/^["']|["']$/g, '');
         if (k === 'name') cur.name = v;
         if (k === 'type') cur.type = v;
         continue;
       }
-      const prop = line.match(/^\s{2,}([A-Za-z0-9_-]+)\s*:\s*(.+)$/);
-      if (prop && cur) {
-        const k = prop[1].toLowerCase(), v = prop[2].trim().replace(/^["']|["']$/g, '');
-        if (k === 'name' && !cur.name) cur.name = v;
-        if (k === 'type' && !cur.type) cur.type = v;
+      if (cur) {
+        if (line.trim() === '' || /^\s+#/.test(line)) continue;
+        cur.rawLines.push(line);
+        const prop = line.match(/^\s{2,}([A-Za-z0-9_-]+)\s*:\s*(.*)$/);
+        if (prop) {
+          const k = prop[1].toLowerCase(), v = prop[2].trim().replace(/^["']|["']$/g, '');
+          if (k === 'name' && !cur.name) cur.name = v;
+          if (k === 'type' && !cur.type) cur.type = v;
+        }
       }
     }
-    if (cur && (cur.name || cur.type)) nodes.push({ name: cur.name || '节点', type: cur.type || 'PROXY' });
+    flushCur();
   }
   return nodes;
 }
@@ -1550,6 +1711,8 @@ async function loadLogs() {
       login: ['登录', 'pill-green'],
       logout: ['退出', 'pill'],
       sync_push: ['云同步', 'pill-blue'],
+      assign: ['分配节点', 'pill-blue'],
+      revoke_profile: ['收回节点', 'pill-red'],
       revoke: ['下线设备', 'pill-red'],
       password: ['改密码', 'pill-warn'],
     };
@@ -1632,6 +1795,7 @@ function renderUsers() {
       <td class="mono" style="font-size:12px;color:var(--muted);">${fmtRelative(u.syncUpdatedAt)}</td>
       <td>
         <div class="actions" style="gap:5px;">
+          <button class="btn btn-primary btn-xs" onclick="openAssignModal(${u.id}, '${esc(u.username)}')">分配节点</button>
           <button class="btn btn-soft btn-xs" onclick="resetUserPass(${u.id}, '${esc(u.username)}')">改密</button>
           ${u.activeSessions > 0 ? `<button class="btn btn-soft btn-xs" onclick="kickUserAll(${u.id}, '${esc(u.username)}')">全员下线</button>` : ''}
           ${u.id !== state.user.id ? `
@@ -1705,6 +1869,248 @@ async function deleteUser(id, username) {
     toast('账号已删除');
     loadUsers(); loadAdminOverview();
   } catch (err) { toast(err.message); }
+}
+
+// ---------- Admin Assign Nodes ----------
+async function openAssignModal(uid, username) {
+  state.assign.userId = uid;
+  state.assign.username = username;
+  document.getElementById('assignUid').value = uid;
+  document.getElementById('assignModalTitle').textContent = `给「${username}」分配与管理节点`;
+  document.getElementById('assignSubUrl').value = '';
+  document.getElementById('assignRawContent').value = '';
+  document.getElementById('assignNodeSearch').value = '';
+  document.getElementById('assignSetActive').checked = true;
+  document.getElementById('assignReplaceSame').checked = true;
+
+  // Populate admin's own profiles as source options
+  const sel = document.getElementById('assignSourceSelect');
+  const myProfiles = state.snapshot.profiles || [];
+  if (myProfiles.length) {
+    sel.innerHTML = myProfiles.map(p =>
+      `<option value="${esc(p.id)}">${esc(p.name)}（${p.nodeCount || 0} 节点）</option>`
+    ).join('');
+    switchAssignMode('mine');
+    onAssignSourceChange();
+  } else {
+    sel.innerHTML = '<option value="">你名下暂无配置</option>';
+    switchAssignMode('raw');
+  }
+
+  openModal('assignModal');
+  await loadAssignTargetProfiles(uid);
+}
+
+async function loadAssignTargetProfiles(uid) {
+  const el = document.getElementById('assignUserProfiles');
+  el.innerHTML = '<div style="font-size:13px;color:var(--muted);padding:8px 0;">加载中…</div>';
+  try {
+    const data = await api(`/admin/users/${uid}/profiles`);
+    state.assign.userProfiles = data.profiles || [];
+    document.getElementById('assignCurCount').textContent = `${state.assign.userProfiles.length} 个`;
+    if (!state.assign.userProfiles.length) {
+      el.innerHTML = '<div style="font-size:13px;color:var(--muted);padding:6px 0;">该用户云端目前还没有节点配置，可在下方直接分配。</div>';
+      return;
+    }
+    const kindLabel = { url: '订阅链接', links: '节点链接', yaml: 'Clash YAML' };
+    el.innerHTML = state.assign.userProfiles.map(p => `
+      <div class="mini-profile-row">
+        <div>
+          <strong>${esc(p.name)}</strong>
+          <span class="pill" style="padding:1px 7px;font-size:11px;margin-left:6px;">${kindLabel[p.kind] || p.kind}</span>
+          <span class="pill pill-blue" style="padding:1px 7px;font-size:11px;margin-left:4px;">${p.nodeCount || 0} 节点</span>
+          ${p.isActive ? '<span class="pill pill-green" style="padding:1px 7px;font-size:11px;margin-left:4px;">当前使用</span>' : ''}
+          <span style="font-size:12px;color:var(--muted);margin-left:8px;">更新：${fmtRelative(p.updatedAt)}</span>
+        </div>
+        <button type="button" class="btn btn-danger btn-xs" onclick="revokeAssignedProfile(${uid}, '${esc(p.id)}', '${esc(p.name)}')">收回</button>
+      </div>`).join('');
+  } catch (err) {
+    el.innerHTML = `<div style="font-size:13px;color:var(--danger);">${esc(err.message)}</div>`;
+  }
+}
+
+async function revokeAssignedProfile(uid, pid, name) {
+  if (!confirm(`确定收回分配给「${state.assign.username}」的配置「${name}」？用户下次同步后该配置会自动移除。`)) return;
+  try {
+    await api(`/admin/users/${uid}/profiles/${pid}`, 'DELETE');
+    toast(`已收回配置「${name}」`);
+    await loadAssignTargetProfiles(uid);
+    loadUsers();
+  } catch (err) { toast(err.message); }
+}
+
+function switchAssignMode(mode) {
+  state.assign.mode = mode;
+  document.querySelectorAll('.sub-tab').forEach(b => b.classList.toggle('active', b.dataset.amode === mode));
+  ['mine', 'url', 'raw'].forEach(m => {
+    document.getElementById('assignPane-' + m).classList.toggle('hidden', m !== mode);
+  });
+  if (mode === 'url' && !document.getElementById('assignTargetName').value.trim()) {
+    document.getElementById('assignTargetName').value = '';
+  }
+  if (mode === 'raw' && !document.getElementById('assignTargetName').value.trim()) {
+    document.getElementById('assignTargetName').value = '专属节点';
+  }
+}
+
+function onAssignSourceChange() {
+  const pid = document.getElementById('assignSourceSelect').value;
+  const src = (state.snapshot.profiles || []).find(p => p.id === pid);
+  if (!src) {
+    state.assign.sourceNodes = [];
+    state.assign.selectedIndices = new Set();
+    renderAssignNodePicker();
+    return;
+  }
+  const nodes = parseNodesFromContent(src.content);
+  state.assign.sourceNodes = nodes;
+  state.assign.sourceKind = src.kind;
+  state.assign.selectedIndices = new Set(nodes.map((_, i) => i));
+  document.getElementById('assignTargetName').value = src.name;
+  // If source has no inline parseable nodes (e.g., proxy-providers only), default to full copy
+  document.getElementById('assignPickScope').value = nodes.length > 0 ? 'pick' : 'all';
+  onAssignScopeChange();
+}
+
+function onAssignScopeChange() {
+  const scope = document.getElementById('assignPickScope').value;
+  document.getElementById('assignNodePickerWrap').classList.toggle('hidden', scope !== 'pick');
+  if (scope === 'pick') renderAssignNodePicker();
+}
+
+function renderAssignNodePicker() {
+  const nodes = state.assign.sourceNodes || [];
+  const q = (document.getElementById('assignNodeSearch').value || '').trim().toLowerCase();
+  document.getElementById('assignTotalPickCount').textContent = nodes.length;
+  document.getElementById('assignPickedCount').textContent = state.assign.selectedIndices.size;
+
+  const grid = document.getElementById('assignNodeGrid');
+  const filtered = nodes
+    .map((n, idx) => ({ n, idx }))
+    .filter(({ n }) => !q || n.name.toLowerCase().includes(q) || n.type.toLowerCase().includes(q));
+  if (!filtered.length) {
+    grid.innerHTML = '<div class="empty" style="grid-column:1/-1;padding:22px;">未解析到可单独勾选的节点（若源配置使用外部 proxy-providers，请切换上方「分配粒度」为「整份配置复制分配」）</div>';
+    return;
+  }
+  grid.innerHTML = filtered.map(({ n, idx }) => {
+    const checked = state.assign.selectedIndices.has(idx);
+    return `
+      <label class="node-pick ${checked ? 'checked' : ''}">
+        <input type="checkbox" ${checked ? 'checked' : ''} onchange="toggleAssignNode(${idx}, this.checked)" />
+        <div style="min-width:0;flex:1;">
+          <div class="node-chip-name" title="${esc(n.name)}">${esc(n.name)}</div>
+          <div class="node-chip-type mono">${esc(n.type)}</div>
+        </div>
+      </label>`;
+  }).join('');
+}
+
+function toggleAssignNode(idx, checked) {
+  if (checked) state.assign.selectedIndices.add(idx);
+  else state.assign.selectedIndices.delete(idx);
+  renderAssignNodePicker();
+}
+
+function pickAllAssignNodes(selectAll) {
+  const nodes = state.assign.sourceNodes || [];
+  const q = (document.getElementById('assignNodeSearch').value || '').trim().toLowerCase();
+  nodes.forEach((n, idx) => {
+    if (q && !n.name.toLowerCase().includes(q) && !n.type.toLowerCase().includes(q)) return;
+    if (selectAll) state.assign.selectedIndices.add(idx);
+    else state.assign.selectedIndices.delete(idx);
+  });
+  renderAssignNodePicker();
+}
+
+function invertAssignNodes() {
+  const nodes = state.assign.sourceNodes || [];
+  const q = (document.getElementById('assignNodeSearch').value || '').trim().toLowerCase();
+  nodes.forEach((n, idx) => {
+    if (q && !n.name.toLowerCase().includes(q) && !n.type.toLowerCase().includes(q)) return;
+    if (state.assign.selectedIndices.has(idx)) state.assign.selectedIndices.delete(idx);
+    else state.assign.selectedIndices.add(idx);
+  });
+  renderAssignNodePicker();
+}
+
+function importAssignLocalFile(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    document.getElementById('assignRawContent').value = String(reader.result || '');
+    if (!document.getElementById('assignTargetName').value.trim()) {
+      document.getElementById('assignTargetName').value = file.name.replace(/\.(yaml|yml|txt|conf)$/i, '');
+    }
+    toast(`已载入 ${file.name}`);
+  };
+  reader.readAsText(file, 'utf-8');
+  input.value = '';
+}
+
+async function submitAssignProfile() {
+  const uid = state.assign.userId;
+  const mode = state.assign.mode;
+  const targetName = document.getElementById('assignTargetName').value.trim();
+  const setActive = document.getElementById('assignSetActive').checked;
+  const replaceSameName = document.getElementById('assignReplaceSame').checked;
+
+  let payload = { name: targetName, setActive, replaceSameName };
+
+  if (mode === 'mine') {
+    const pid = document.getElementById('assignSourceSelect').value;
+    const src = (state.snapshot.profiles || []).find(p => p.id === pid);
+    if (!src) return toast('请先选择一份源配置');
+    const scope = document.getElementById('assignPickScope').value;
+    if (scope === 'all') {
+      payload.name = targetName || src.name;
+      payload.kind = src.kind;
+      payload.url = src.url || '';
+      payload.content = src.content;
+      payload.upload = src.upload || 0;
+      payload.download = src.download || 0;
+      payload.total = src.total || 0;
+      payload.expire = src.expire || 0;
+    } else {
+      const picked = state.assign.sourceNodes.filter((_, i) => state.assign.selectedIndices.has(i));
+      if (!picked.length) return toast('请至少勾选 1 个节点');
+      payload.name = targetName || `${src.name}（精选）`;
+      if (picked[0].format === 'link') {
+        payload.kind = 'links';
+        payload.content = picked.map(n => n.raw).join('\n');
+      } else {
+        payload.kind = 'yaml';
+        payload.content = 'proxies:\n' + picked.map(n => n.raw).join('\n');
+      }
+    }
+  } else if (mode === 'url') {
+    const url = document.getElementById('assignSubUrl').value.trim();
+    if (!url) return toast('请输入订阅链接');
+    payload.kind = 'url';
+    payload.url = url;
+    payload.content = '';
+  } else {
+    const raw = document.getElementById('assignRawContent').value.trim();
+    if (!raw) return toast('请粘贴节点链接或 Clash YAML 内容');
+    payload.name = targetName || '专属节点';
+    payload.kind = raw.includes('proxies:') ? 'yaml' : 'links';
+    payload.content = raw;
+  }
+
+  const btn = document.getElementById('assignSubmitBtn');
+  btn.disabled = true;
+  btn.textContent = '分配中…';
+  try {
+    const res = await api(`/admin/users/${uid}/assign-profile`, 'POST', payload);
+    toast(`已${res.replaced ? '更新' : '分配'}「${res.profile.name}」（${res.profile.nodeCount} 节点）给 ${state.assign.username}`);
+    await loadAssignTargetProfiles(uid);
+    loadUsers();
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = '立即分配给该用户';
+  }
 }
 
 // ---------- Init ----------

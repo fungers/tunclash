@@ -551,6 +551,322 @@ SQL);
         clash_json_ok(['revokedCount' => $stmt->rowCount()]);
     }
 
+    if ($method === 'GET' && preg_match('#^/admin/users/(\d+)/profiles$#', $route, $m)) {
+        clash_require_auth($pdo, true);
+        $targetId = (int) $m[1];
+        $uStmt = $pdo->prepare('SELECT id, username FROM users WHERE id = :id LIMIT 1');
+        $uStmt->execute([':id' => $targetId]);
+        $targetUser = $uStmt->fetch();
+        if (!$targetUser) {
+            clash_json_error(404, '目标用户不存在');
+        }
+        $snap = clash_read_sync_snapshot($pdo, $targetId);
+        $list = [];
+        foreach ($snap['profiles'] as $p) {
+            $list[] = [
+                'id' => (string) ($p['id'] ?? ''),
+                'name' => (string) ($p['name'] ?? '未命名配置'),
+                'kind' => (string) ($p['kind'] ?? 'yaml'),
+                'url' => (string) ($p['url'] ?? ''),
+                'nodeCount' => (int) ($p['nodeCount'] ?? 0),
+                'updatedAt' => (int) ($p['updatedAt'] ?? 0),
+                'upload' => (int) ($p['upload'] ?? 0),
+                'download' => (int) ($p['download'] ?? 0),
+                'total' => (int) ($p['total'] ?? 0),
+                'expire' => (int) ($p['expire'] ?? 0),
+                'isActive' => ((string) ($p['id'] ?? '') === $snap['activeId']),
+            ];
+        }
+        clash_json_ok([
+            'user' => [
+                'id' => (int) $targetUser['id'],
+                'username' => (string) $targetUser['username'],
+            ],
+            'activeId' => $snap['activeId'],
+            'profiles' => $list,
+        ]);
+    }
+
+    if ($method === 'POST' && preg_match('#^/admin/users/(\d+)/assign-profile$#', $route, $m)) {
+        $auth = clash_require_auth($pdo, true);
+        $targetId = (int) $m[1];
+        $body = clash_read_json_body();
+
+        $uStmt = $pdo->prepare('SELECT id, username FROM users WHERE id = :id LIMIT 1');
+        $uStmt->execute([':id' => $targetId]);
+        $targetUser = $uStmt->fetch();
+        if (!$targetUser) {
+            clash_json_error(404, '目标用户不存在');
+        }
+
+        $name = trim((string) ($body['name'] ?? ''));
+        $kind = (string) ($body['kind'] ?? 'yaml');
+        if (!in_array($kind, ['url', 'links', 'yaml'], true)) {
+            $kind = 'yaml';
+        }
+        $url = trim((string) ($body['url'] ?? ''));
+        $content = trim((string) ($body['content'] ?? ''));
+        $setActive = !array_key_exists('setActive', $body) || !empty($body['setActive']);
+        $replaceSameName = !empty($body['replaceSameName']);
+        $upload = max(0, (int) ($body['upload'] ?? 0));
+        $download = max(0, (int) ($body['download'] ?? 0));
+        $total = max(0, (int) ($body['total'] ?? 0));
+        $expire = max(0, (int) ($body['expire'] ?? 0));
+
+        // If admin supplied a subscription URL without pre-fetched content, fetch it on the server.
+        if ($kind === 'url' && $url !== '' && $content === '') {
+            $fetched = clash_fetch_subscription_url($url);
+            $content = trim((string) ($fetched['content'] ?? ''));
+            if ($name === '' && !empty($fetched['title'])) {
+                $name = (string) $fetched['title'];
+            }
+            $upload = (int) ($fetched['upload'] ?? 0);
+            $download = (int) ($fetched['download'] ?? 0);
+            $total = (int) ($fetched['total'] ?? 0);
+            $expire = (int) ($fetched['expire'] ?? 0);
+        }
+
+        if ($content === '') {
+            clash_json_error(400, '分配的节点内容不能为空');
+        }
+        if ($name === '') {
+            $name = '管理员分配节点';
+        }
+        $nodeCount = clash_estimate_node_count($content);
+        $now = clash_now_ms();
+
+        $assigned = clash_db_retry(function () use (
+            $pdo, $auth, $targetId, $name, $kind, $url, $content,
+            $upload, $download, $total, $expire, $nodeCount, $setActive, $replaceSameName, $now
+        ) {
+            $pdo->exec('BEGIN IMMEDIATE');
+            try {
+                clash_ensure_sync_row($pdo, $targetId);
+                $snap = clash_read_sync_snapshot($pdo, $targetId);
+                $profiles = is_array($snap['profiles']) ? $snap['profiles'] : [];
+                $deleted = is_object($snap['deletedProfiles'])
+                    ? (array) $snap['deletedProfiles']
+                    : (is_array($snap['deletedProfiles']) ? $snap['deletedProfiles'] : []);
+
+                $profileId = '';
+                $replacedIdx = -1;
+                if ($replaceSameName) {
+                    foreach ($profiles as $idx => $existing) {
+                        if (trim((string) ($existing['name'] ?? '')) === $name) {
+                            $replacedIdx = $idx;
+                            $profileId = (string) ($existing['id'] ?? '');
+                            break;
+                        }
+                    }
+                }
+                if ($profileId === '') {
+                    $profileId = substr(bin2hex(random_bytes(4)), 0, 8);
+                }
+
+                $newItem = [
+                    'id' => $profileId,
+                    'name' => substr($name, 0, 120),
+                    'kind' => $kind,
+                    'url' => $kind === 'url' ? substr($url, 0, 2048) : '',
+                    'content' => $content,
+                    'updatedAt' => $now,
+                    'upload' => $upload,
+                    'download' => $download,
+                    'total' => $total,
+                    'expire' => $expire,
+                    'nodeCount' => $nodeCount,
+                ];
+
+                if ($replacedIdx >= 0) {
+                    $profiles[$replacedIdx] = $newItem;
+                } else {
+                    $profiles[] = $newItem;
+                }
+                unset($deleted[$profileId]);
+
+                $activeId = (string) ($snap['activeId'] ?? '');
+                $activeAt = (int) ($snap['activeUpdatedAt'] ?? 0);
+                if ($setActive || $activeId === '') {
+                    $activeId = $profileId;
+                    $activeAt = $now;
+                }
+
+                $nextRev = ((int) $snap['revision']) + 1;
+                $upd = $pdo->prepare(<<<'SQL'
+UPDATE sync_states
+SET revision = :rev,
+    updated_at = :now,
+    updated_by_device = :dev,
+    profiles_json = :profiles,
+    deleted_profiles_json = :deleted,
+    active_id = :active_id,
+    active_updated_at = :active_at
+WHERE user_id = :uid
+SQL);
+                $upd->execute([
+                    ':rev' => $nextRev,
+                    ':now' => $now,
+                    ':dev' => '管理员 ' . $auth['username'],
+                    ':profiles' => json_encode(array_values($profiles), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ':deleted' => json_encode((object) $deleted, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ':active_id' => $activeId,
+                    ':active_at' => $activeAt,
+                    ':uid' => $targetId,
+                ]);
+                $pdo->exec('COMMIT');
+                return ['profile' => $newItem, 'revision' => $nextRev, 'replaced' => $replacedIdx >= 0];
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->exec('ROLLBACK');
+                }
+                throw $e;
+            }
+        });
+
+        $verb = $assigned['replaced'] ? '更新分配了' : '分配了';
+        clash_log_event(
+            $pdo,
+            $targetId,
+            'assign',
+            '管理员 ' . $auth['username'],
+            $auth['ip'],
+            "管理员{$verb}配置「{$name}」（{$nodeCount} 节点）"
+        );
+        if ($targetId !== $auth['userId']) {
+            clash_log_event(
+                $pdo,
+                $auth['userId'],
+                'assign',
+                $auth['deviceName'],
+                $auth['ip'],
+                "向用户「{$targetUser['username']}」{$verb}配置「{$name}」（{$nodeCount} 节点）"
+            );
+        }
+
+        clash_json_ok([
+            'profile' => [
+                'id' => $assigned['profile']['id'],
+                'name' => $assigned['profile']['name'],
+                'kind' => $assigned['profile']['kind'],
+                'nodeCount' => $assigned['profile']['nodeCount'],
+                'updatedAt' => $assigned['profile']['updatedAt'],
+            ],
+            'revision' => $assigned['revision'],
+            'replaced' => $assigned['replaced'],
+        ], 201);
+    }
+
+    if ($method === 'DELETE' && preg_match('#^/admin/users/(\d+)/profiles/([A-Za-z0-9_\-]+)$#', $route, $m)) {
+        $auth = clash_require_auth($pdo, true);
+        $targetId = (int) $m[1];
+        $profileId = $m[2];
+
+        $uStmt = $pdo->prepare('SELECT id, username FROM users WHERE id = :id LIMIT 1');
+        $uStmt->execute([':id' => $targetId]);
+        $targetUser = $uStmt->fetch();
+        if (!$targetUser) {
+            clash_json_error(404, '目标用户不存在');
+        }
+
+        $now = clash_now_ms();
+        $removedName = clash_db_retry(function () use ($pdo, $auth, $targetId, $profileId, $now) {
+            $pdo->exec('BEGIN IMMEDIATE');
+            try {
+                clash_ensure_sync_row($pdo, $targetId);
+                $snap = clash_read_sync_snapshot($pdo, $targetId);
+                $profiles = is_array($snap['profiles']) ? $snap['profiles'] : [];
+                $deleted = is_object($snap['deletedProfiles'])
+                    ? (array) $snap['deletedProfiles']
+                    : (is_array($snap['deletedProfiles']) ? $snap['deletedProfiles'] : []);
+                $selected = is_object($snap['selectedNodes'])
+                    ? (array) $snap['selectedNodes']
+                    : (is_array($snap['selectedNodes']) ? $snap['selectedNodes'] : []);
+
+                $foundName = '';
+                $nextProfiles = [];
+                foreach ($profiles as $p) {
+                    if ((string) ($p['id'] ?? '') === $profileId) {
+                        $foundName = (string) ($p['name'] ?? $profileId);
+                        continue;
+                    }
+                    $nextProfiles[] = $p;
+                }
+                if ($foundName === '') {
+                    $pdo->exec('ROLLBACK');
+                    return null;
+                }
+                $deleted[$profileId] = $now;
+                unset($selected[$profileId]);
+
+                $activeId = (string) ($snap['activeId'] ?? '');
+                $activeAt = (int) ($snap['activeUpdatedAt'] ?? 0);
+                if ($activeId === $profileId) {
+                    $activeId = count($nextProfiles) > 0 ? (string) $nextProfiles[0]['id'] : '';
+                    $activeAt = $now;
+                }
+
+                $nextRev = ((int) $snap['revision']) + 1;
+                $upd = $pdo->prepare(<<<'SQL'
+UPDATE sync_states
+SET revision = :rev,
+    updated_at = :now,
+    updated_by_device = :dev,
+    profiles_json = :profiles,
+    deleted_profiles_json = :deleted,
+    active_id = :active_id,
+    active_updated_at = :active_at,
+    selected_nodes_json = :selected,
+    selections_updated_at = :sel_at
+WHERE user_id = :uid
+SQL);
+                $upd->execute([
+                    ':rev' => $nextRev,
+                    ':now' => $now,
+                    ':dev' => '管理员 ' . $auth['username'],
+                    ':profiles' => json_encode($nextProfiles, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ':deleted' => json_encode((object) $deleted, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ':active_id' => $activeId,
+                    ':active_at' => $activeAt,
+                    ':selected' => json_encode((object) $selected, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                    ':sel_at' => $now,
+                    ':uid' => $targetId,
+                ]);
+                $pdo->exec('COMMIT');
+                return $foundName;
+            } catch (Throwable $e) {
+                if ($pdo->inTransaction()) {
+                    $pdo->exec('ROLLBACK');
+                }
+                throw $e;
+            }
+        });
+
+        if ($removedName === null) {
+            clash_json_error(404, '目标用户下未找到该配置');
+        }
+
+        clash_log_event(
+            $pdo,
+            $targetId,
+            'revoke_profile',
+            '管理员 ' . $auth['username'],
+            $auth['ip'],
+            "管理员收回了配置「{$removedName}」"
+        );
+        if ($targetId !== $auth['userId']) {
+            clash_log_event(
+                $pdo,
+                $auth['userId'],
+                'revoke_profile',
+                $auth['deviceName'],
+                $auth['ip'],
+                "从用户「{$targetUser['username']}」收回了配置「{$removedName}」"
+            );
+        }
+
+        clash_json_ok(['removed' => true, 'name' => $removedName]);
+    }
+
     if ($method === 'PATCH' && preg_match('#^/admin/users/(\d+)$#', $route, $m)) {
         $auth = clash_require_auth($pdo, true);
         $targetId = (int) $m[1];
