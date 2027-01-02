@@ -6,30 +6,54 @@
 <title>FhClash 云同步中心</title>
 <style>
   :root {
-    --bg: #f5f7fb;
+    --bg: #f4f6fb;
     --surface: #ffffff;
-    --surface-2: #f0f3fa;
+    --surface-2: #f1f4fa;
+    --surface-3: #e8edf7;
     --border: #e3e8f2;
-    --text: #111827;
+    --text: #0f172a;
     --muted: #64748b;
     --primary: #3568f0;
     --primary-hover: #2554d8;
-    --primary-soft: rgba(53, 104, 240, 0.10);
+    --primary-soft: rgba(53, 104, 240, 0.11);
     --success: #16a34a;
     --success-soft: rgba(22, 163, 74, 0.12);
     --danger: #dc2626;
     --danger-soft: rgba(220, 38, 38, 0.10);
     --warn: #d97706;
-    --radius: 16px;
-    --shadow: 0 8px 30px rgba(15, 23, 42, 0.06);
+    --warn-soft: rgba(217, 119, 6, 0.12);
+    --radius: 18px;
+    --shadow: 0 4px 20px rgba(15, 23, 42, 0.045);
+    --shadow-lg: 0 20px 50px rgba(15, 23, 42, 0.16);
+  }
+  [data-theme="dark"] {
+    --bg: #0d1017;
+    --surface: #151923;
+    --surface-2: #1c2230;
+    --surface-3: #242b3c;
+    --border: #272f42;
+    --text: #f1f5f9;
+    --muted: #94a3b8;
+    --primary: #5b87ff;
+    --primary-hover: #4774f5;
+    --primary-soft: rgba(91, 135, 255, 0.16);
+    --success: #22c55e;
+    --success-soft: rgba(34, 197, 94, 0.16);
+    --danger: #f87171;
+    --danger-soft: rgba(248, 113, 113, 0.15);
+    --warn: #fbbf24;
+    --warn-soft: rgba(251, 191, 36, 0.15);
+    --shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+    --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.55);
   }
   @media (prefers-color-scheme: dark) {
-    :root {
-      --bg: #0f1117;
-      --surface: #171a23;
-      --surface-2: #1f2430;
-      --border: #2a3040;
-      --text: #f3f5fa;
+    :root:not([data-theme="light"]) {
+      --bg: #0d1017;
+      --surface: #151923;
+      --surface-2: #1c2230;
+      --surface-3: #242b3c;
+      --border: #272f42;
+      --text: #f1f5f9;
       --muted: #94a3b8;
       --primary: #5b87ff;
       --primary-hover: #4774f5;
@@ -38,179 +62,291 @@
       --success-soft: rgba(34, 197, 94, 0.16);
       --danger: #f87171;
       --danger-soft: rgba(248, 113, 113, 0.15);
-      --shadow: 0 10px 30px rgba(0, 0, 0, 0.35);
+      --warn: #fbbf24;
+      --warn-soft: rgba(251, 191, 36, 0.15);
+      --shadow: 0 6px 24px rgba(0, 0, 0, 0.28);
+      --shadow-lg: 0 24px 60px rgba(0, 0, 0, 0.55);
     }
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
-    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     background: var(--bg);
     color: var(--text);
-    line-height: 1.5;
+    line-height: 1.55;
     min-height: 100vh;
+    -webkit-font-smoothing: antialiased;
   }
   .hidden { display: none !important; }
+  .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-variant-numeric: tabular-nums; }
+
   .brand-mark {
-    width: 40px; height: 40px; border-radius: 12px;
-    background: var(--primary); color: #fff;
+    width: 40px; height: 40px; border-radius: 13px; flex-shrink: 0;
+    background: linear-gradient(135deg, #3568f0 0%, #5884ff 100%);
+    color: #fff;
     display: inline-flex; align-items: center; justify-content: center;
     font-weight: 800; font-size: 20px; letter-spacing: -0.5px;
-    box-shadow: 0 6px 16px rgba(53, 104, 240, 0.28);
+    box-shadow: 0 6px 18px rgba(53, 104, 240, 0.28);
   }
-  /* Login view */
+
+  /* Login */
   .login-wrap {
     min-height: 100vh; display: flex; align-items: center; justify-content: center;
     padding: 24px;
+    background: radial-gradient(circle at top center, var(--primary-soft), transparent 55%);
   }
   .login-card {
-    width: 100%; max-width: 400px;
+    width: 100%; max-width: 410px;
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: 22px; padding: 32px 28px; box-shadow: var(--shadow);
+    border-radius: 24px; padding: 34px 30px; box-shadow: var(--shadow-lg);
   }
-  .login-header { display: flex; align-items: center; gap: 14px; margin-bottom: 22px; }
-  .login-header h1 { margin: 0; font-size: 20px; }
+  .login-header { display: flex; align-items: center; gap: 14px; margin-bottom: 24px; }
+  .login-header h1 { margin: 0; font-size: 21px; letter-spacing: -0.3px; }
   .login-header p { margin: 2px 0 0; font-size: 13px; color: var(--muted); }
   .field { margin-bottom: 14px; }
-  .field label { display: block; font-size: 13px; font-weight: 600; margin-bottom: 6px; color: var(--muted); }
+  .field label { display: flex; align-items: center; justify-content: space-between; font-size: 12.5px; font-weight: 600; margin-bottom: 6px; color: var(--muted); }
   input, select, textarea {
-    width: 100%; padding: 11px 13px; border-radius: 12px;
+    width: 100%; padding: 10px 13px; border-radius: 12px;
     border: 1px solid var(--border); background: var(--surface-2); color: var(--text);
-    font: inherit; outline: none; transition: border-color .15s, box-shadow .15s;
+    font: inherit; font-size: 14px; outline: none;
+    transition: border-color .15s, box-shadow .15s, background .15s;
   }
   input:focus, select:focus, textarea:focus {
-    border-color: var(--primary);
+    border-color: var(--primary); background: var(--surface);
     box-shadow: 0 0 0 3px var(--primary-soft);
   }
-  textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; }
+  textarea { resize: vertical; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.5; }
+
   .btn {
     display: inline-flex; align-items: center; justify-content: center; gap: 6px;
-    border: none; border-radius: 12px; padding: 10px 16px;
-    font: inherit; font-size: 14px; font-weight: 600; cursor: pointer;
-    transition: transform .08s, background .15s, opacity .15s;
+    border: 1px solid transparent; border-radius: 11px; padding: 9px 15px;
+    font: inherit; font-size: 13.5px; font-weight: 600; cursor: pointer;
+    transition: transform .08s, background .15s, border-color .15s, color .15s, opacity .15s;
+    white-space: nowrap;
   }
-  .btn:active { transform: scale(0.98); }
-  .btn:disabled { opacity: .55; cursor: not-allowed; }
+  .btn:active { transform: scale(0.97); }
+  .btn:disabled { opacity: .5; cursor: not-allowed; }
   .btn-primary { background: var(--primary); color: #fff; }
   .btn-primary:hover:not(:disabled) { background: var(--primary-hover); }
-  .btn-soft { background: var(--surface-2); color: var(--text); border: 1px solid var(--border); }
-  .btn-soft:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); }
+  .btn-soft { background: var(--surface-2); color: var(--text); border-color: var(--border); }
+  .btn-soft:hover:not(:disabled) { border-color: var(--primary); color: var(--primary); background: var(--primary-soft); }
+  .btn-ghost { background: transparent; color: var(--muted); }
+  .btn-ghost:hover:not(:disabled) { background: var(--surface-2); color: var(--text); }
   .btn-danger { background: var(--danger-soft); color: var(--danger); }
   .btn-danger:hover:not(:disabled) { background: var(--danger); color: #fff; }
   .btn-sm { padding: 6px 11px; font-size: 12.5px; border-radius: 9px; }
-  .btn-block { width: 100%; }
-  .hint { font-size: 12.5px; color: var(--muted); margin-top: 14px; text-align: center; }
+  .btn-xs { padding: 4px 9px; font-size: 12px; border-radius: 8px; }
+  .btn-block { width: 100%; padding: 11px 16px; }
+  .hint { font-size: 12.5px; color: var(--muted); margin-top: 16px; text-align: center; }
 
-  /* App shell */
+  /* Header (non-overlapping clean bar) */
   .topbar {
-    position: sticky; top: 0; z-index: 20;
-    background: color-mix(in srgb, var(--surface) 88%, transparent);
-    backdrop-filter: blur(12px);
+    background: var(--surface);
     border-bottom: 1px solid var(--border);
   }
   .topbar-inner {
-    max-width: 1060px; margin: 0 auto; padding: 12px 20px;
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    max-width: 1120px; margin: 0 auto; padding: 14px 22px;
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
   }
   .topbar-left { display: flex; align-items: center; gap: 12px; }
-  .topbar-title { font-weight: 700; font-size: 16px; }
-  .topbar-sub { font-size: 12px; color: var(--muted); }
+  .topbar-title { font-weight: 700; font-size: 17px; letter-spacing: -0.2px; display: flex; align-items: center; gap: 8px; }
+  .topbar-sub { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; margin-top: 2px; flex-wrap: wrap; }
   .topbar-right { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .badge {
-    display: inline-flex; align-items: center; gap: 5px;
+
+  .pill {
+    display: inline-flex; align-items: center; gap: 6px;
     padding: 4px 10px; border-radius: 999px; font-size: 12px; font-weight: 600;
-    background: var(--primary-soft); color: var(--primary);
+    background: var(--surface-2); color: var(--muted); border: 1px solid var(--border);
   }
-  .badge-green { background: var(--success-soft); color: var(--success); }
-  .badge-red { background: var(--danger-soft); color: var(--danger); }
-  .badge-gray { background: var(--surface-2); color: var(--muted); }
+  .pill-click { cursor: pointer; transition: .15s; }
+  .pill-click:hover { border-color: var(--primary); color: var(--primary); }
+  .pill-green { background: var(--success-soft); color: var(--success); border-color: transparent; }
+  .pill-blue { background: var(--primary-soft); color: var(--primary); border-color: transparent; }
+  .pill-red { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+  .pill-warn { background: var(--warn-soft); color: var(--warn); border-color: transparent; }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; display: inline-block; flex-shrink: 0; }
 
-  .container { max-width: 1060px; margin: 0 auto; padding: 20px; }
-  .tabs {
-    display: flex; gap: 8px; margin-bottom: 18px; flex-wrap: wrap;
-    background: var(--surface); border: 1px solid var(--border);
-    padding: 6px; border-radius: 14px;
-  }
-  .tab {
-    border: none; background: transparent; color: var(--muted);
-    padding: 8px 15px; border-radius: 10px; font: inherit; font-size: 13.5px; font-weight: 600;
-    cursor: pointer; transition: .15s;
-  }
-  .tab.active { background: var(--primary); color: #fff; }
-  .tab:hover:not(.active) { color: var(--text); background: var(--surface-2); }
+  .container { max-width: 1120px; margin: 0 auto; padding: 24px 22px 48px; }
 
+  /* Stats grid */
   .stats {
-    display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
-    gap: 12px; margin-bottom: 18px;
+    display: grid; grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 14px; margin-bottom: 20px;
   }
+  @media (max-width: 860px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+  @media (max-width: 480px) { .stats { grid-template-columns: 1fr; } }
   .stat-card {
     background: var(--surface); border: 1px solid var(--border);
     border-radius: var(--radius); padding: 16px 18px;
+    box-shadow: var(--shadow); display: flex; align-items: center; gap: 14px;
+    transition: border-color .15s, transform .12s;
   }
-  .stat-label { font-size: 12px; color: var(--muted); }
-  .stat-val { font-size: 22px; font-weight: 700; margin-top: 4px; }
+  .stat-card.clickable { cursor: pointer; }
+  .stat-card.clickable:hover { border-color: var(--primary); transform: translateY(-1px); }
+  .stat-icon {
+    width: 42px; height: 42px; border-radius: 13px; flex-shrink: 0;
+    display: flex; align-items: center; justify-content: center;
+    background: var(--primary-soft); color: var(--primary);
+  }
+  .stat-icon.green { background: var(--success-soft); color: var(--success); }
+  .stat-icon.warn { background: var(--warn-soft); color: var(--warn); }
+  .stat-body { min-width: 0; flex: 1; }
+  .stat-label { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .stat-val { font-size: 20px; font-weight: 700; margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .stat-sub { font-size: 11.5px; color: var(--muted); margin-top: 2px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
+  /* Tabs */
+  .tabs {
+    display: flex; gap: 6px; margin-bottom: 20px; flex-wrap: wrap;
+    background: var(--surface); border: 1px solid var(--border);
+    padding: 6px; border-radius: 15px; box-shadow: var(--shadow);
+  }
+  .tab {
+    border: none; background: transparent; color: var(--muted);
+    padding: 8px 16px; border-radius: 10px; font: inherit; font-size: 13.5px; font-weight: 600;
+    cursor: pointer; transition: .15s; display: inline-flex; align-items: center; gap: 6px;
+  }
+  .tab.active { background: var(--primary); color: #fff; box-shadow: 0 4px 12px rgba(53, 104, 240, 0.25); }
+  .tab:hover:not(.active) { color: var(--text); background: var(--surface-2); }
+  .tab-count {
+    font-size: 11px; padding: 1px 7px; border-radius: 999px;
+    background: rgba(100, 116, 139, 0.14); color: inherit;
+  }
+  .tab.active .tab-count { background: rgba(255, 255, 255, 0.22); }
+
+  /* Cards */
   .card {
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: var(--radius); padding: 18px; margin-bottom: 16px;
+    border-radius: var(--radius); padding: 20px; margin-bottom: 16px;
     box-shadow: var(--shadow);
   }
   .card-head {
     display: flex; align-items: center; justify-content: space-between;
-    gap: 12px; margin-bottom: 14px; flex-wrap: wrap;
+    gap: 12px; margin-bottom: 16px; flex-wrap: wrap;
   }
-  .card-head h2 { margin: 0; font-size: 16px; }
+  .card-head h2 { margin: 0; font-size: 16px; font-weight: 700; display: flex; align-items: center; gap: 8px; }
+  .card-desc { margin: 4px 0 0; font-size: 12.5px; color: var(--muted); }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+
+  /* Profiles */
   .profile-list { display: grid; gap: 12px; }
   .profile-item {
-    border: 1px solid var(--border); border-radius: 14px; padding: 14px 16px;
-    background: var(--surface-2);
-    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    border: 1px solid var(--border); border-radius: 15px; padding: 16px 18px;
+    background: var(--surface-2); transition: border-color .15s;
   }
   .profile-item.is-active {
     border-color: var(--primary);
-    box-shadow: inset 0 0 0 1px var(--primary);
+    background: color-mix(in srgb, var(--primary-soft) 35%, var(--surface));
   }
-  .profile-title { font-weight: 700; font-size: 15px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-  .profile-meta { font-size: 12.5px; color: var(--muted); margin-top: 4px; word-break: break-all; }
-  .actions { display: flex; gap: 6px; flex-wrap: wrap; }
+  .profile-top { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+  .profile-title { font-weight: 700; font-size: 15.5px; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+  .profile-meta { font-size: 12.5px; color: var(--muted); margin-top: 5px; word-break: break-all; }
+  .traffic-bar { margin-top: 12px; }
+  .traffic-track { width: 100%; height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+  .traffic-fill { height: 100%; border-radius: 999px; background: var(--primary); transition: width .3s; }
+  .traffic-fill.danger { background: var(--danger); }
+  .traffic-meta { display: flex; justify-content: space-between; font-size: 11.5px; color: var(--muted); margin-top: 5px; }
+  .profile-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; margin-top: 13px; padding-top: 12px; border-top: 1px solid var(--border); }
 
+  /* Devices */
+  .device-list { display: grid; gap: 10px; }
+  .device-card {
+    border: 1px solid var(--border); border-radius: 15px; padding: 14px 16px;
+    background: var(--surface-2);
+    display: flex; align-items: center; justify-content: space-between; gap: 14px; flex-wrap: wrap;
+    transition: border-color .15s;
+  }
+  .device-card.is-current {
+    border-color: var(--success);
+    background: color-mix(in srgb, var(--success-soft) 32%, var(--surface));
+  }
+  .device-left { display: flex; align-items: center; gap: 13px; min-width: 240px; flex: 1; }
+  .device-avatar {
+    width: 42px; height: 42px; border-radius: 12px; flex-shrink: 0;
+    background: var(--surface); border: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: center; color: var(--primary);
+  }
+  .device-name { font-weight: 700; font-size: 14.5px; display: flex; align-items: center; gap: 7px; flex-wrap: wrap; }
+  .device-sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .ip-chips { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 7px; }
+  .ip-chip {
+    font-size: 11.5px; padding: 2px 8px; border-radius: 7px;
+    background: var(--surface); border: 1px solid var(--border); color: var(--muted);
+  }
+
+  /* Timeline logs */
+  .log-list { display: grid; gap: 8px; }
+  .log-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+    padding: 11px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border);
+    font-size: 13px;
+  }
+  .log-left { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .log-time { font-size: 12px; color: var(--muted); }
+
+  /* Settings grid & Table */
   .grid-2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 14px; }
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    padding: 11px 14px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border);
+    font-size: 13.5px; font-weight: 500;
+  }
+  .switch-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary); cursor: pointer; flex-shrink: 0; }
+
+  .sys-strip {
+    display: flex; gap: 10px; flex-wrap: wrap; margin-bottom: 14px;
+    padding: 12px 14px; border-radius: 13px; background: var(--surface-2); border: 1px solid var(--border);
+    font-size: 12.5px; color: var(--muted);
+  }
+  .sys-strip strong { color: var(--text); }
+
   table { width: 100%; border-collapse: collapse; font-size: 13.5px; }
-  th, td { text-align: left; padding: 10px 8px; border-bottom: 1px solid var(--border); }
-  th { color: var(--muted); font-weight: 600; font-size: 12px; }
+  th, td { text-align: left; padding: 11px 10px; border-bottom: 1px solid var(--border); }
+  th { color: var(--muted); font-weight: 600; font-size: 12px; white-space: nowrap; }
+  tr:last-child td { border-bottom: none; }
   .table-wrap { overflow-x: auto; }
+  .empty { text-align: center; padding: 40px 16px; color: var(--muted); font-size: 14px; }
 
-  .empty { text-align: center; padding: 36px 16px; color: var(--muted); font-size: 14px; }
+  /* Node preview grid */
+  .node-grid {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 8px; max-height: 420px; overflow-y: auto; padding-right: 4px;
+  }
+  .node-chip {
+    padding: 9px 11px; border-radius: 11px; background: var(--surface-2); border: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 3px;
+  }
+  .node-chip-name { font-size: 13px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .node-chip-type { font-size: 11px; color: var(--muted); text-transform: uppercase; }
 
-  /* Modal */
+  /* Modals */
   .modal-mask {
-    position: fixed; inset: 0; background: rgba(0, 0, 0, 0.52);
+    position: fixed; inset: 0; background: rgba(15, 23, 42, 0.54); backdrop-filter: blur(4px);
     display: flex; align-items: center; justify-content: center;
-    padding: 18px; z-index: 50;
+    padding: 18px; z-index: 60;
   }
   .modal {
-    width: 100%; max-width: 680px; max-height: 90vh; overflow-y: auto;
+    width: 100%; max-width: 720px; max-height: 90vh; overflow-y: auto;
     background: var(--surface); border: 1px solid var(--border);
-    border-radius: 20px; padding: 22px; box-shadow: 0 20px 60px rgba(0,0,0,0.35);
+    border-radius: 22px; padding: 24px; box-shadow: var(--shadow-lg);
   }
-  .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
+  .modal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 16px; }
   .modal-head h3 { margin: 0; font-size: 17px; }
-  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 16px; }
+  .modal-foot { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 
-  /* Toast */
   .toast {
-    position: fixed; bottom: 24px; left: 50%; transform: translateX(-50%);
-    background: #111827; color: #fff; padding: 10px 18px; border-radius: 999px;
+    position: fixed; bottom: 26px; left: 50%; transform: translateX(-50%) translateY(8px);
+    background: #0f172a; color: #fff; padding: 10px 18px; border-radius: 999px;
     font-size: 13.5px; font-weight: 500; z-index: 99;
-    box-shadow: 0 10px 30px rgba(0,0,0,0.28);
-    opacity: 0; pointer-events: none; transition: opacity .2s;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.30);
+    opacity: 0; pointer-events: none; transition: opacity .2s, transform .2s;
   }
-  .toast.show { opacity: 1; }
-  .switch-row {
-    display: flex; align-items: center; justify-content: space-between;
-    padding: 10px 12px; border-radius: 12px; background: var(--surface-2); border: 1px solid var(--border);
-  }
-  .switch-row input[type="checkbox"] { width: 18px; height: 18px; accent-color: var(--primary); cursor: pointer; }
+  [data-theme="dark"] .toast { background: #e2e8f0; color: #0f172a; }
+  .toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
+
+  svg.ic { width: 18px; height: 18px; stroke: currentColor; fill: none; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; flex-shrink: 0; }
+  svg.ic-sm { width: 15px; height: 15px; }
 </style>
 </head>
 <body>
@@ -222,7 +358,7 @@
       <div class="brand-mark">F.</div>
       <div>
         <h1>FhClash 云同步中心</h1>
-        <p>diwx.cn/clash · 多设备配置同步</p>
+        <p>diwx.cn/clash · 多设备配置管理台</p>
       </div>
     </div>
     <form id="loginForm">
@@ -234,25 +370,34 @@
         <label>密码</label>
         <input id="loginPass" type="password" autocomplete="current-password" placeholder="请输入密码" required />
       </div>
-      <button id="loginBtn" type="submit" class="btn btn-primary btn-block">登录</button>
+      <button id="loginBtn" type="submit" class="btn btn-primary btn-block">登录管理台</button>
     </form>
-    <p class="hint">本站不开放自助注册，请联系管理员分配账号</p>
+    <p class="hint">本站仅限管理员分配的账号登录，不支持外部注册</p>
   </div>
 </div>
 
-<!-- Main App View -->
+<!-- App View -->
 <div id="appView" class="hidden">
   <header class="topbar">
     <div class="topbar-inner">
       <div class="topbar-left">
         <div class="brand-mark">F.</div>
         <div>
-          <div class="topbar-title">FhClash 云同步中心</div>
-          <div class="topbar-sub">当前账号：<strong id="curUsername">-</strong> <span id="curRoleBadge" class="badge">用户</span></div>
+          <div class="topbar-title">
+            <span>FhClash 云同步中心</span>
+            <span id="latencyPill" class="pill pill-green pill-click mono" onclick="pingServer(true)" title="点击重新检测服务器延迟">
+              <span class="dot"></span><span id="latencyText">连接正常</span>
+            </span>
+          </div>
+          <div class="topbar-sub">
+            <span>账号：<strong id="curUsername">-</strong></span>
+            <span id="curRoleBadge" class="pill pill-blue" style="padding:1px 8px;font-size:11px;">用户</span>
+          </div>
         </div>
       </div>
       <div class="topbar-right">
-        <button class="btn btn-soft btn-sm" onclick="refreshAll()">刷新云端</button>
+        <button id="themeBtn" class="btn btn-soft btn-sm" onclick="cycleTheme()" title="切换浅色/深色主题">浅/深主题</button>
+        <button class="btn btn-soft btn-sm" onclick="refreshAll(true)">刷新云端</button>
         <button class="btn btn-soft btn-sm" onclick="openPasswordModal()">改密码</button>
         <button class="btn btn-danger btn-sm" onclick="logout()">退出</button>
       </div>
@@ -260,39 +405,82 @@
   </header>
 
   <main class="container">
+    <!-- Overview Stats (No confusing vN revision badge) -->
     <div class="stats">
-      <div class="stat-card">
-        <div class="stat-label">云端同步版本</div>
-        <div class="stat-val" id="statRev">v0</div>
+      <div class="stat-card clickable" onclick="switchTab('profiles')">
+        <div class="stat-icon">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M12 2L2 7l10 5 10-5-10-5z"/><path d="M2 17l10 5 10-5"/><path d="M2 12l10 5 10-5"/></svg>
+        </div>
+        <div class="stat-body">
+          <div class="stat-label">订阅 / 节点配置</div>
+          <div class="stat-val" id="statProfiles">0 个</div>
+          <div class="stat-sub" id="statNodes">共 0 个节点</div>
+        </div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">订阅 / 节点配置</div>
-        <div class="stat-val" id="statProfiles">0 个</div>
+
+      <div class="stat-card clickable" onclick="switchTab('devices')">
+        <div class="stat-icon green">
+          <svg class="ic" viewBox="0 0 24 24"><rect x="5" y="2" width="14" height="20" rx="2"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>
+        </div>
+        <div class="stat-body">
+          <div class="stat-label">已登录设备（已去重）</div>
+          <div class="stat-val" id="statDeviceCount">0 台</div>
+          <div class="stat-sub">同设备换 IP 自动归并</div>
+        </div>
       </div>
+
       <div class="stat-card">
-        <div class="stat-label">最后同步设备</div>
-        <div class="stat-val" style="font-size:16px" id="statDevice">-</div>
+        <div class="stat-icon">
+          <svg class="ic" viewBox="0 0 24 24"><path d="M21 12a9 9 0 0 0-9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/><path d="M3 12a9 9 0 0 0 9 9 9.75 9.75 0 0 0 6.74-2.74L21 16"/><path d="M16 16h5v5"/></svg>
+        </div>
+        <div class="stat-body">
+          <div class="stat-label">最近同步来源</div>
+          <div class="stat-val" style="font-size:16px" id="statDevice">暂无记录</div>
+          <div class="stat-sub" id="statActiveProfile">当前配置：-</div>
+        </div>
       </div>
-      <div class="stat-card">
-        <div class="stat-label">最后同步时间</div>
-        <div class="stat-val" style="font-size:15px" id="statTime">尚未同步</div>
+
+      <div class="stat-card clickable" onclick="switchTab('logs')">
+        <div class="stat-icon warn">
+          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+        </div>
+        <div class="stat-body">
+          <div class="stat-label">最后同步时间</div>
+          <div class="stat-val" style="font-size:17px" id="statRelTime">尚未同步</div>
+          <div class="stat-sub mono" id="statAbsTime">-</div>
+        </div>
       </div>
     </div>
 
+    <!-- Navigation Tabs -->
     <div class="tabs">
-      <button class="tab active" data-tab="profiles" onclick="switchTab('profiles')">订阅与节点</button>
-      <button class="tab" data-tab="settings" onclick="switchTab('settings')">规则与常用设置</button>
-      <button class="tab" data-tab="devices" onclick="switchTab('devices')">已登录设备</button>
-      <button id="adminTabBtn" class="tab hidden" data-tab="admin" onclick="switchTab('admin')">账号管理</button>
+      <button class="tab active" data-tab="profiles" onclick="switchTab('profiles')">
+        <span>订阅与节点</span><span id="tabCntProfiles" class="tab-count">0</span>
+      </button>
+      <button class="tab" data-tab="devices" onclick="switchTab('devices')">
+        <span>已登录设备</span><span id="tabCntDevices" class="tab-count">0</span>
+      </button>
+      <button class="tab" data-tab="settings" onclick="switchTab('settings')">
+        <span>规则与常用设置</span>
+      </button>
+      <button class="tab" data-tab="logs" onclick="switchTab('logs')">
+        <span>同步动态</span>
+      </button>
+      <button id="adminTabBtn" class="tab hidden" data-tab="admin" onclick="switchTab('admin')">
+        <span>账号管理</span>
+      </button>
     </div>
 
     <!-- Tab: Profiles -->
     <section id="tab-profiles" class="tab-panel">
       <div class="card">
         <div class="card-head">
-          <h2>云端订阅与本地节点</h2>
+          <div>
+            <h2>云端订阅与本地节点</h2>
+            <p class="card-desc">在网页端新增、刷新或修改配置后，所有已开启自动同步的手机切回前台即会自动拉取生效。</p>
+          </div>
           <div class="actions">
-            <input id="profileSearch" type="search" placeholder="搜索名称或链接..." style="width:200px;padding:7px 11px;font-size:13px;" oninput="renderProfiles()" />
+            <input id="profileSearch" type="search" placeholder="搜索名称或链接..." style="width:210px;padding:7px 12px;font-size:13px;" oninput="renderProfiles()" />
             <button class="btn btn-primary btn-sm" onclick="openProfileModal()">+ 新增配置</button>
           </div>
         </div>
@@ -300,16 +488,34 @@
       </div>
     </section>
 
+    <!-- Tab: Devices -->
+    <section id="tab-devices" class="tab-panel hidden">
+      <div class="card">
+        <div class="card-head">
+          <div>
+            <h2>已登录设备</h2>
+            <p class="card-desc">同一台手机切换 Wi-Fi / 5G、换 IP 或重装登录时会自动合并为一条记录，不会重复刷屏。可点击「改备注」给手机起个好记的名字。</p>
+          </div>
+          <div class="actions">
+            <button class="btn btn-soft btn-sm" onclick="dedupeSessions()">去重整理</button>
+            <button class="btn btn-danger btn-sm" onclick="revokeOtherSessions()">踢掉其他全部设备</button>
+            <button class="btn btn-soft btn-sm" onclick="loadSessions()">刷新</button>
+          </div>
+        </div>
+        <div id="deviceList" class="device-list"></div>
+      </div>
+    </section>
+
     <!-- Tab: Settings -->
     <section id="tab-settings" class="tab-panel hidden">
       <div class="card">
         <div class="card-head">
-          <h2>跨设备同步的规则与常用设置</h2>
+          <div>
+            <h2>跨设备同步的规则与常用设置</h2>
+            <p class="card-desc">每台手机的「分应用代理名单」、本机密钥与无 Root / Root 运行模式均独立保留，不会被云端覆盖。</p>
+          </div>
           <button class="btn btn-primary btn-sm" onclick="saveSettingsToCloud()">保存并同步到云端</button>
         </div>
-        <p style="margin:0 0 14px;font-size:13px;color:var(--muted);">
-          提示：「分应用代理名单」与本机密钥仅保存在各自手机，不会跨设备覆盖。
-        </p>
         <div class="grid-2">
           <div class="field">
             <label>默认出站模式</label>
@@ -337,54 +543,47 @@
             </select>
           </div>
           <div class="field">
-            <label>自定义 DNS（每行一个，可选）</label>
+            <label>自定义 DNS（可选）</label>
             <input id="setCustomDns" type="text" placeholder="如 https://dns.alidns.com/dns-query" />
           </div>
-          <div class="switch-row">
-            <span>启用广告拦截</span>
-            <input id="setAdBlock" type="checkbox" />
-          </div>
-          <div class="switch-row">
-            <span>启用 IPv6 代理</span>
-            <input id="setIpv6" type="checkbox" />
-          </div>
-          <div class="switch-row">
-            <span>跳过订阅 TLS 证书校验</span>
-            <input id="setSkipTls" type="checkbox" />
-          </div>
-          <div class="switch-row">
-            <span>开机自动启动代理</span>
-            <input id="setBootStart" type="checkbox" />
-          </div>
+          <div class="switch-row"><span>启用广告拦截</span><input id="setAdBlock" type="checkbox" /></div>
+          <div class="switch-row"><span>启用 IPv6 代理</span><input id="setIpv6" type="checkbox" /></div>
+          <div class="switch-row"><span>跳过订阅 TLS 证书校验</span><input id="setSkipTls" type="checkbox" /></div>
+          <div class="switch-row"><span>Root 设备开机自动启动</span><input id="setBootStart" type="checkbox" /></div>
         </div>
-        <div class="grid-2" style="margin-top:14px;">
+        <div class="grid-2" style="margin-top:16px;">
           <div class="field">
-            <label>置顶自定义规则（每行一条，优先匹配）</label>
-            <textarea id="setRulesTop" rows="6" placeholder="例如：DOMAIN-SUFFIX,example.com,DIRECT"></textarea>
+            <label>
+              <span>置顶自定义规则（优先匹配）· <span id="topRuleCount">0</span> 条</span>
+              <span class="actions" style="gap:4px;">
+                <button type="button" class="btn btn-soft btn-xs" onclick="insertRule('setRulesTop','DOMAIN-SUFFIX,example.com,DIRECT')">+ 直连域名</button>
+                <button type="button" class="btn btn-soft btn-xs" onclick="insertRule('setRulesTop','DOMAIN-SUFFIX,openai.com,Proxy')">+ 代理域名</button>
+              </span>
+            </label>
+            <textarea id="setRulesTop" rows="7" placeholder="每行一条，例如：DOMAIN-SUFFIX,example.com,DIRECT" oninput="updateRuleCounts()"></textarea>
           </div>
           <div class="field">
-            <label>置底自定义规则（每行一条，兜底匹配）</label>
-            <textarea id="setRulesBottom" rows="6" placeholder="例如：IP-CIDR,192.168.0.0/16,DIRECT"></textarea>
+            <label>
+              <span>置底自定义规则（兜底匹配）· <span id="botRuleCount">0</span> 条</span>
+              <button type="button" class="btn btn-soft btn-xs" onclick="insertRule('setRulesBottom','IP-CIDR,192.168.0.0/16,DIRECT,no-resolve')">+ 局域网直连</button>
+            </label>
+            <textarea id="setRulesBottom" rows="7" placeholder="每行一条，例如：IP-CIDR,192.168.0.0/16,DIRECT,no-resolve" oninput="updateRuleCounts()"></textarea>
           </div>
         </div>
       </div>
     </section>
 
-    <!-- Tab: Devices -->
-    <section id="tab-devices" class="tab-panel hidden">
+    <!-- Tab: Activity Logs -->
+    <section id="tab-logs" class="tab-panel hidden">
       <div class="card">
         <div class="card-head">
-          <h2>已登录设备</h2>
-          <button class="btn btn-soft btn-sm" onclick="loadSessions()">刷新列表</button>
+          <div>
+            <h2>近期同步与登录动态</h2>
+            <p class="card-desc">保留最近 30 条账号登录、配置同步与设备管理记录，方便随时溯源。</p>
+          </div>
+          <button class="btn btn-soft btn-sm" onclick="loadLogs()">刷新动态</button>
         </div>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr><th>设备名称</th><th>平台</th><th>最近 IP</th><th>最近活跃</th><th>操作</th></tr>
-            </thead>
-            <tbody id="sessionsBody"></tbody>
-          </table>
-        </div>
+        <div id="logList" class="log-list"></div>
       </div>
     </section>
 
@@ -392,13 +591,20 @@
     <section id="tab-admin" class="tab-panel hidden">
       <div class="card">
         <div class="card-head">
-          <h2>账号管理（管理员）</h2>
-          <button class="btn btn-primary btn-sm" onclick="openCreateUserModal()">+ 新建账号</button>
+          <div>
+            <h2>账号管理（管理员）</h2>
+            <p class="card-desc">统一管理所有可登录云同步的账号，支持建号、改密、启停与一键踢全员下线。</p>
+          </div>
+          <div class="actions">
+            <input id="userSearch" type="search" placeholder="搜索用户名..." style="width:180px;padding:7px 11px;font-size:13px;" oninput="renderUsers()" />
+            <button class="btn btn-primary btn-sm" onclick="openCreateUserModal()">+ 新建账号</button>
+          </div>
         </div>
+        <div id="adminSysStrip" class="sys-strip hidden"></div>
         <div class="table-wrap">
           <table>
             <thead>
-              <tr><th>ID</th><th>用户名</th><th>角色</th><th>状态</th><th>配置数</th><th>版本</th><th>在线设备</th><th>操作</th></tr>
+              <tr><th>账号</th><th>角色</th><th>状态</th><th>配置 / 节点</th><th>在线设备</th><th>最近同步</th><th>操作</th></tr>
             </thead>
             <tbody id="usersBody"></tbody>
           </table>
@@ -408,7 +614,7 @@
   </main>
 </div>
 
-<!-- Profile Edit Modal -->
+<!-- Profile Modal -->
 <div id="profileModal" class="modal-mask hidden">
   <div class="modal">
     <div class="modal-head">
@@ -419,31 +625,74 @@
     <div class="grid-2">
       <div class="field">
         <label>配置名称</label>
-        <input id="pmName" type="text" placeholder="如：主力机场 / 自建节点" />
+        <input id="pmName" type="text" placeholder="如：主力机场 / 自建香港" />
       </div>
       <div class="field">
-        <label>类型</label>
+        <label>配置类型</label>
         <select id="pmKind">
           <option value="url">订阅链接 (url)</option>
-          <option value="links">节点链接 (links)</option>
+          <option value="links">节点分享链接 (links)</option>
           <option value="yaml">Clash YAML (yaml)</option>
         </select>
       </div>
     </div>
     <div class="field">
-      <label>订阅链接（仅订阅链接类型填写，可点击右侧按钮由服务器代拉取）</label>
+      <label>订阅链接（仅订阅链接类型填写，可点右侧由服务器直接拉取）</label>
       <div style="display:flex;gap:8px;">
         <input id="pmUrl" type="url" placeholder="https://..." />
-        <button id="fetchSubBtn" type="button" class="btn btn-soft btn-sm" style="white-space:nowrap;" onclick="fetchSubFromServer()">拉取内容</button>
+        <button id="fetchSubBtn" type="button" class="btn btn-soft btn-sm" onclick="fetchSubFromServer()">拉取订阅</button>
       </div>
     </div>
     <div class="field">
-      <label>配置内容（Clash YAML 或多行分享链接）</label>
-      <textarea id="pmContent" rows="12" placeholder="粘贴 Clash YAML 配置或 vmess:// / vless:// / ss:// / trojan:// 节点链接"></textarea>
+      <label>
+        <span>配置内容（Clash YAML 或多行节点链接）</span>
+        <label class="btn btn-soft btn-xs" style="margin:0;cursor:pointer;">
+          导入本地文件
+          <input type="file" accept=".yaml,.yml,.txt,.conf" style="display:none;" onchange="importLocalYaml(this)" />
+        </label>
+      </label>
+      <textarea id="pmContent" rows="12" placeholder="粘贴 Clash YAML 配置或 vmess:// / vless:// / ss:// / trojan:// / hy2:// 链接"></textarea>
     </div>
     <div class="modal-foot">
       <button class="btn btn-soft" onclick="closeModal('profileModal')">取消</button>
       <button class="btn btn-primary" onclick="saveProfileFromModal()">保存并同步</button>
+    </div>
+  </div>
+</div>
+
+<!-- Node Preview Modal -->
+<div id="nodesModal" class="modal-mask hidden">
+  <div class="modal">
+    <div class="modal-head">
+      <h3 id="nodesModalTitle">节点预览</h3>
+      <button class="btn btn-soft btn-sm" onclick="closeModal('nodesModal')">关闭</button>
+    </div>
+    <div class="field">
+      <input id="nodeFilterInput" type="search" placeholder="筛选节点名称或协议..." oninput="renderNodePreview()" />
+    </div>
+    <div id="nodesGrid" class="node-grid"></div>
+  </div>
+</div>
+
+<!-- Device Alias Modal -->
+<div id="aliasModal" class="modal-mask hidden">
+  <div class="modal" style="max-width:420px;">
+    <div class="modal-head">
+      <h3>修改设备备注</h3>
+      <button class="btn btn-soft btn-sm" onclick="closeModal('aliasModal')">关闭</button>
+    </div>
+    <input type="hidden" id="aliasSid" />
+    <div class="field">
+      <label>原设备型号</label>
+      <input id="aliasRaw" type="text" disabled />
+    </div>
+    <div class="field">
+      <label>自定义备注名（留空恢复默认）</label>
+      <input id="aliasInput" type="text" maxlength="60" placeholder="例如：主力真我手机 / 备用 OPPO" />
+    </div>
+    <div class="modal-foot">
+      <button class="btn btn-soft" onclick="closeModal('aliasModal')">取消</button>
+      <button class="btn btn-primary" onclick="saveDeviceAlias()">保存备注</button>
     </div>
   </div>
 </div>
@@ -456,11 +705,14 @@
       <button class="btn btn-soft btn-sm" onclick="closeModal('createUserModal')">关闭</button>
     </div>
     <div class="field">
-      <label>用户名（2-32 位字母/数字/下划线）</label>
+      <label>用户名（2-32 位字母、数字、下划线或点）</label>
       <input id="nuName" type="text" placeholder="例如：zhangsan" />
     </div>
     <div class="field">
-      <label>初始密码（至少 6 位）</label>
+      <label>
+        <span>初始密码（至少 6 位）</span>
+        <button type="button" class="btn btn-soft btn-xs" onclick="genRandomPass('nuPass')">随机生成</button>
+      </label>
       <input id="nuPass" type="text" placeholder="请设置密码" />
     </div>
     <div class="field">
@@ -472,7 +724,7 @@
     </div>
     <div class="modal-foot">
       <button class="btn btn-soft" onclick="closeModal('createUserModal')">取消</button>
-      <button class="btn btn-primary" onclick="createUser()">创建账号</button>
+      <button class="btn btn-primary" onclick="createUser()">创建并复制账号</button>
     </div>
   </div>
 </div>
@@ -493,7 +745,7 @@
       <input id="pwNew" type="password" />
     </div>
     <div class="switch-row">
-      <span>同时让其他设备退出登录</span>
+      <span>同时让其他已登录设备下线</span>
       <input id="pwRevoke" type="checkbox" />
     </div>
     <div class="modal-foot">
@@ -514,27 +766,45 @@ const API_BASE = (() => {
 
 const STORAGE_TOKEN = 'fhclash_sync_token';
 const STORAGE_DEV_ID = 'fhclash_web_device_id';
+const STORAGE_THEME = 'fhclash_web_theme';
 
 let state = {
   token: localStorage.getItem(STORAGE_TOKEN) || '',
   user: null,
   snapshot: {
-    revision: 0,
-    updatedAt: 0,
-    updatedByDevice: '',
-    profiles: [],
-    deletedProfiles: {},
-    activeId: '',
-    activeUpdatedAt: 0,
-    selectedNodes: {},
-    selectionsUpdatedAt: 0,
-    settings: {},
-    settingsUpdatedAt: 0,
+    revision: 0, updatedAt: 0, updatedByDevice: '',
+    profiles: [], deletedProfiles: {},
+    activeId: '', activeUpdatedAt: 0,
+    selectedNodes: {}, selectionsUpdatedAt: 0,
+    settings: {}, settingsUpdatedAt: 0,
   },
   sessions: [],
+  logs: [],
   users: [],
+  overview: null,
+  previewNodes: [],
+  expandedIpDevices: {},
 };
 
+// ---------- Theme ----------
+function applyTheme(mode) {
+  if (mode === 'dark' || mode === 'light') {
+    document.documentElement.setAttribute('data-theme', mode);
+  } else {
+    document.documentElement.removeAttribute('data-theme');
+  }
+  const btn = document.getElementById('themeBtn');
+  if (btn) btn.textContent = mode === 'dark' ? '深色' : mode === 'light' ? '浅色' : '跟随系统';
+}
+function cycleTheme() {
+  const cur = localStorage.getItem(STORAGE_THEME) || 'auto';
+  const next = cur === 'auto' ? 'dark' : cur === 'dark' ? 'light' : 'auto';
+  localStorage.setItem(STORAGE_THEME, next);
+  applyTheme(next);
+}
+applyTheme(localStorage.getItem(STORAGE_THEME) || 'auto');
+
+// ---------- Helpers ----------
 function getWebDeviceId() {
   let id = localStorage.getItem(STORAGE_DEV_ID);
   if (!id) {
@@ -542,6 +812,22 @@ function getWebDeviceId() {
     localStorage.setItem(STORAGE_DEV_ID, id);
   }
   return id;
+}
+
+function getFriendlyWebDeviceName() {
+  const ua = navigator.userAgent || '';
+  const os = /Windows/i.test(ua) ? 'Windows 电脑'
+    : /Android/i.test(ua) ? 'Android 手机'
+    : /iPhone|iPad|iPod/i.test(ua) ? 'iOS 设备'
+    : /Macintosh|Mac OS/i.test(ua) ? 'macOS 电脑'
+    : /Linux/i.test(ua) ? 'Linux 电脑'
+    : '网页';
+  const browser = /Edg\//i.test(ua) ? 'Edge'
+    : /Chrome\//i.test(ua) && !/Edg/i.test(ua) ? 'Chrome'
+    : /Firefox\//i.test(ua) ? 'Firefox'
+    : /Safari\//i.test(ua) && !/Chrome/i.test(ua) ? 'Safari'
+    : '浏览器';
+  return `${os} · ${browser}`;
 }
 
 function toast(msg) {
@@ -552,15 +838,57 @@ function toast(msg) {
   toast._t = setTimeout(() => el.classList.remove('show'), 2600);
 }
 
-function fmtTime(ms) {
-  if (!ms) return '尚未同步';
-  const d = new Date(ms);
-  const pad = n => String(n).padStart(2, '0');
-  return `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
-}
-
 function esc(str) {
   return String(str ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+}
+
+function fmtTime(ms) {
+  if (!ms) return '-';
+  const d = new Date(ms);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function fmtRelative(ms) {
+  if (!ms) return '尚未同步';
+  const diff = Math.max(0, Date.now() - ms);
+  const s = Math.floor(diff / 1000);
+  if (s < 30) return '刚刚';
+  if (s < 60) return `${s} 秒前`;
+  const m = Math.floor(s / 60);
+  if (m < 60) return `${m} 分钟前`;
+  const h = Math.floor(m / 60);
+  if (h < 24) return `${h} 小时前`;
+  const d = Math.floor(h / 24);
+  if (d < 30) return `${d} 天前`;
+  return fmtTime(ms).slice(0, 10);
+}
+
+function fmtBytes(bytes) {
+  if (!bytes || bytes <= 0) return '0 B';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let i = 0, val = bytes;
+  while (val >= 1024 && i < units.length - 1) { val /= 1024; i++; }
+  return (val >= 100 ? val.toFixed(0) : val.toFixed(1)) + ' ' + units[i];
+}
+
+function fmtDateSec(sec) {
+  if (!sec || sec <= 0) return '';
+  const d = new Date(sec * 1000);
+  const p = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;
+}
+
+async function copyText(txt, tip = '已复制到剪贴板') {
+  try {
+    await navigator.clipboard.writeText(txt);
+    toast(tip);
+  } catch (_) {
+    const ta = document.createElement('textarea');
+    ta.value = txt; document.body.appendChild(ta); ta.select();
+    document.execCommand('copy'); ta.remove();
+    toast(tip);
+  }
 }
 
 async function api(route, method = 'GET', body = null) {
@@ -575,7 +903,7 @@ async function api(route, method = 'GET', body = null) {
     headers,
     body: body !== null ? JSON.stringify(body) : undefined,
   });
-  const json = await res.json().catch(() => ({ ok: false, error: '服务器返回格式异常' }));
+  const json = await res.json().catch(() => ({ ok: false, error: '服务器响应格式异常' }));
   if (res.status === 401 && state.token && route !== '/auth/login') {
     state.token = '';
     localStorage.removeItem(STORAGE_TOKEN);
@@ -591,6 +919,24 @@ async function api(route, method = 'GET', body = null) {
   return json.data;
 }
 
+async function pingServer(showToast = false) {
+  const pill = document.getElementById('latencyPill');
+  const txt = document.getElementById('latencyText');
+  txt.textContent = '测速中…';
+  const t0 = performance.now();
+  try {
+    await api('/health');
+    const ms = Math.max(1, Math.round(performance.now() - t0));
+    pill.className = 'pill pill-green pill-click mono';
+    txt.textContent = `连接正常 · ${ms}ms`;
+    if (showToast) toast(`服务器连接成功 · ${ms}ms`);
+  } catch (_) {
+    pill.className = 'pill pill-red pill-click mono';
+    txt.textContent = '连接异常';
+    if (showToast) toast('服务器连接失败');
+  }
+}
+
 function showLogin() {
   document.getElementById('loginView').classList.remove('hidden');
   document.getElementById('appView').classList.add('hidden');
@@ -603,7 +949,8 @@ function showApp() {
   const isAdmin = state.user.role === 'admin';
   const rb = document.getElementById('curRoleBadge');
   rb.textContent = isAdmin ? '管理员' : '普通用户';
-  rb.className = isAdmin ? 'badge badge-green' : 'badge';
+  rb.className = isAdmin ? 'pill pill-green' : 'pill pill-blue';
+  rb.style.padding = '1px 8px'; rb.style.fontSize = '11px';
   document.getElementById('adminTabBtn').classList.toggle('hidden', !isAdmin);
 }
 
@@ -611,12 +958,22 @@ function switchTab(name) {
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b.dataset.tab === name));
   document.querySelectorAll('.tab-panel').forEach(p => p.classList.toggle('hidden', p.id !== 'tab-' + name));
   if (name === 'devices') loadSessions();
-  if (name === 'admin') loadUsers();
+  if (name === 'logs') loadLogs();
+  if (name === 'admin') { loadAdminOverview(); loadUsers(); }
 }
 
 function openModal(id) { document.getElementById(id).classList.remove('hidden'); }
 function closeModal(id) { document.getElementById(id).classList.add('hidden'); }
 
+// Close modal on mask click or Esc
+document.querySelectorAll('.modal-mask').forEach(mask => {
+  mask.addEventListener('click', (e) => { if (e.target === mask) mask.classList.add('hidden'); });
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') document.querySelectorAll('.modal-mask').forEach(m => m.classList.add('hidden'));
+});
+
+// ---------- Auth ----------
 document.getElementById('loginForm').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = document.getElementById('loginBtn');
@@ -626,7 +983,7 @@ document.getElementById('loginForm').addEventListener('submit', async (e) => {
       username: document.getElementById('loginUser').value.trim(),
       password: document.getElementById('loginPass').value,
       deviceId: getWebDeviceId(),
-      deviceName: '网页端 (' + (navigator.platform || 'Browser') + ')',
+      deviceName: getFriendlyWebDeviceName(),
       platform: 'web',
     });
     state.token = data.token;
@@ -652,13 +1009,21 @@ async function logout() {
   toast('已退出登录');
 }
 
-async function refreshAll() {
+// ---------- Data load ----------
+async function refreshAll(showTip = false) {
   try {
-    const snap = await api('/sync/pull');
+    const [snap, sessData] = await Promise.all([
+      api('/sync/pull'),
+      api('/auth/sessions'),
+      pingServer(false),
+    ]);
     state.snapshot = snap;
+    state.sessions = sessData.sessions || [];
     renderStats();
     renderProfiles();
+    renderDevices();
     renderSettingsForm();
+    if (showTip) toast('已同步最新云端数据');
   } catch (err) {
     toast(err.message);
   }
@@ -666,12 +1031,23 @@ async function refreshAll() {
 
 function renderStats() {
   const s = state.snapshot;
-  document.getElementById('statRev').textContent = 'v' + (s.revision || 0);
-  document.getElementById('statProfiles').textContent = (s.profiles || []).length + ' 个';
-  document.getElementById('statDevice').textContent = s.updatedByDevice || '-';
-  document.getElementById('statTime').textContent = fmtTime(s.updatedAt);
+  const profiles = s.profiles || [];
+  const totalNodes = profiles.reduce((acc, p) => acc + (Number(p.nodeCount) || 0), 0);
+  const activeProfile = profiles.find(p => p.id === s.activeId);
+
+  document.getElementById('statProfiles').textContent = `${profiles.length} 个`;
+  document.getElementById('statNodes').textContent = `共 ${totalNodes} 个节点`;
+  document.getElementById('statDeviceCount').textContent = `${state.sessions.length} 台`;
+  document.getElementById('statDevice').textContent = s.updatedByDevice || '暂无记录';
+  document.getElementById('statActiveProfile').textContent = '当前使用：' + (activeProfile ? activeProfile.name : '未选中');
+  document.getElementById('statRelTime').textContent = fmtRelative(s.updatedAt);
+  document.getElementById('statAbsTime').textContent = fmtTime(s.updatedAt);
+
+  document.getElementById('tabCntProfiles').textContent = profiles.length;
+  document.getElementById('tabCntDevices').textContent = state.sessions.length;
 }
 
+// ---------- Profiles ----------
 function renderProfiles() {
   const q = (document.getElementById('profileSearch').value || '').trim().toLowerCase();
   const list = (state.snapshot.profiles || []).filter(p =>
@@ -679,46 +1055,236 @@ function renderProfiles() {
   );
   const el = document.getElementById('profileList');
   if (!list.length) {
-    el.innerHTML = '<div class="empty">云端还没有订阅或节点配置，点击右上角「+ 新增配置」或用手机端登录自动上传。</div>';
+    el.innerHTML = '<div class="empty">云端还没有订阅或节点配置，点击右上角「+ 新增配置」或用手机端登录后自动上传。</div>';
     return;
   }
-  const kindLabel = { url: '订阅链接', links: '节点链接', yaml: 'YAML 配置' };
+  const kindLabel = { url: '订阅链接', links: '节点链接', yaml: 'Clash YAML' };
   el.innerHTML = list.map(p => {
     const isActive = p.id === state.snapshot.activeId;
+    let trafficHtml = '';
+    if (p.total > 0) {
+      const used = (p.upload || 0) + (p.download || 0);
+      const pct = Math.min(100, Math.max(0, Math.round((used / p.total) * 100)));
+      const exp = p.expire > 0 ? `到期 ${fmtDateSec(p.expire)}` : '';
+      trafficHtml = `
+        <div class="traffic-bar">
+          <div class="traffic-track"><div class="traffic-fill ${pct >= 90 ? 'danger' : ''}" style="width:${pct}%"></div></div>
+          <div class="traffic-meta mono"><span>已用 ${fmtBytes(used)} / ${fmtBytes(p.total)} (${pct}%)</span><span>${exp}</span></div>
+        </div>`;
+    }
     return `
       <div class="profile-item ${isActive ? 'is-active' : ''}">
-        <div style="flex:1;min-width:220px;">
-          <div class="profile-title">
-            <span>${esc(p.name)}</span>
-            <span class="badge badge-gray">${kindLabel[p.kind] || p.kind}</span>
-            <span class="badge">${p.nodeCount || 0} 节点</span>
-            ${isActive ? '<span class="badge badge-green">当前使用</span>' : ''}
+        <div class="profile-top">
+          <div style="flex:1;min-width:220px;">
+            <div class="profile-title">
+              <span>${esc(p.name)}</span>
+              <span class="pill" style="padding:2px 8px;font-size:11.5px;">${kindLabel[p.kind] || p.kind}</span>
+              <span class="pill pill-blue" style="padding:2px 8px;font-size:11.5px;">${p.nodeCount || 0} 节点</span>
+              ${isActive ? '<span class="pill pill-green" style="padding:2px 8px;font-size:11.5px;"><span class="dot"></span>当前使用</span>' : ''}
+            </div>
+            <div class="profile-meta">
+              ${p.url ? '订阅：' + esc(p.url) + '<br>' : ''}更新于 ${fmtRelative(p.updatedAt)} <span class="mono">(${fmtTime(p.updatedAt)})</span>
+            </div>
           </div>
-          <div class="profile-meta">
-            ${p.url ? '链接：' + esc(p.url) + ' · ' : ''}更新：${fmtTime(p.updatedAt)}
+          <div class="actions">
+            ${!isActive ? `<button class="btn btn-primary btn-xs" onclick="setActiveProfile('${esc(p.id)}')">设为当前</button>` : ''}
+            ${p.kind === 'url' && p.url ? `<button class="btn btn-soft btn-xs" onclick="refreshOneSub('${esc(p.id)}', this)">更新订阅</button>` : ''}
           </div>
         </div>
-        <div class="actions">
-          ${!isActive ? `<button class="btn btn-soft btn-sm" onclick="setActiveProfile('${esc(p.id)}')">设为当前</button>` : ''}
-          <button class="btn btn-soft btn-sm" onclick="openProfileModal('${esc(p.id)}')">编辑</button>
-          <button class="btn btn-danger btn-sm" onclick="deleteProfile('${esc(p.id)}')">删除</button>
+        ${trafficHtml}
+        <div class="profile-foot">
+          <div class="actions">
+            <button class="btn btn-soft btn-xs" onclick="openNodePreview('${esc(p.id)}')">预览节点</button>
+            <button class="btn btn-soft btn-xs" onclick="openProfileModal('${esc(p.id)}')">编辑配置</button>
+            ${p.url ? `<button class="btn btn-ghost btn-xs" onclick="copyProfileUrl('${esc(p.id)}')">复制链接</button>` : ''}
+            <button class="btn btn-ghost btn-xs" onclick="downloadProfile('${esc(p.id)}')">导出文件</button>
+          </div>
+          <button class="btn btn-danger btn-xs" onclick="deleteProfile('${esc(p.id)}')">删除</button>
         </div>
       </div>`;
   }).join('');
 }
 
-function renderSettingsForm() {
-  const s = state.snapshot.settings || {};
-  document.getElementById('setMode').value = s.mode || 'rule';
-  document.getElementById('setRulePreset').value = s.rulePreset || 'smart';
-  document.getElementById('setDnsPreset').value = s.dnsPreset || 'cn';
-  document.getElementById('setCustomDns').value = s.customDns || '';
-  document.getElementById('setAdBlock').checked = !!s.adBlock;
-  document.getElementById('setIpv6').checked = !!s.ipv6;
-  document.getElementById('setSkipTls').checked = !!s.skipTlsVerify;
-  document.getElementById('setBootStart').checked = !!s.bootStart;
-  document.getElementById('setRulesTop').value = s.customRulesTop || '';
-  document.getElementById('setRulesBottom').value = s.customRulesBottom || '';
+async function refreshOneSub(id, btn) {
+  const p = (state.snapshot.profiles || []).find(x => x.id === id);
+  if (!p || !p.url) return;
+  if (btn) { btn.disabled = true; btn.textContent = '更新中…'; }
+  try {
+    const res = await api('/web/fetch-sub', 'POST', { url: p.url });
+    p.content = res.content;
+    p.upload = res.upload || 0;
+    p.download = res.download || 0;
+    p.total = res.total || 0;
+    p.expire = res.expire || 0;
+    p.nodeCount = res.nodeCount || 0;
+    p.updatedAt = Date.now();
+    await pushSnapshot(true);
+    await refreshAll();
+    toast(`「${p.name}」已更新 · ${p.nodeCount} 节点`);
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    if (btn) { btn.disabled = false; btn.textContent = '更新订阅'; }
+  }
+}
+
+function copyProfileUrl(id) {
+  const p = (state.snapshot.profiles || []).find(x => x.id === id);
+  if (p && p.url) copyText(p.url, '订阅链接已复制');
+}
+
+function downloadProfile(id) {
+  const p = (state.snapshot.profiles || []).find(x => x.id === id);
+  if (!p) return;
+  const blob = new Blob([p.content || ''], { type: 'text/plain;charset=utf-8' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = (p.name || 'clash-config').replace(/[\\/:*?"<>|]/g, '_') + (p.kind === 'links' ? '.txt' : '.yaml');
+  a.click();
+  URL.revokeObjectURL(a.href);
+}
+
+function parseNodesFromContent(content) {
+  const trimmed = (content || '').trim();
+  if (!trimmed) return [];
+  const nodes = [];
+  let decoded = trimmed;
+  if (!trimmed.includes('proxies:') && !trimmed.includes('://')) {
+    try {
+      const clean = trimmed.replace(/\s+/g, '');
+      const bin = atob(clean);
+      if (bin.includes('://')) decoded = bin;
+    } catch (_) {}
+  }
+  const shareLines = decoded.split(/\r?\n/).map(s => s.trim()).filter(s => /^(vmess|vless|trojan|ss|ssr|hysteria2?|hy2|tuic|anytls|wireguard):\/\//i.test(s));
+  if (shareLines.length) {
+    for (const line of shareLines) {
+      const proto = line.split('://')[0].toUpperCase();
+      let name = '';
+      if (proto === 'VMESS') {
+        try {
+          const obj = JSON.parse(decodeURIComponent(escape(atob(line.slice(8).trim()))));
+          name = obj.ps || obj.add || 'VMess 节点';
+        } catch (_) { name = 'VMess 节点'; }
+      } else {
+        const hashIdx = line.indexOf('#');
+        if (hashIdx >= 0) {
+          try { name = decodeURIComponent(line.slice(hashIdx + 1)); } catch (_) { name = line.slice(hashIdx + 1); }
+        }
+        if (!name) name = line.slice(0, 42);
+      }
+      nodes.push({ name: name.trim() || proto, type: proto });
+    }
+    return nodes;
+  }
+  // Parse YAML proxies section
+  const m = trimmed.match(/^proxies:\s*$/m);
+  if (m) {
+    const after = trimmed.slice(m.index + m[0].length);
+    const lines = after.split(/\r?\n/);
+    let cur = null;
+    for (const line of lines) {
+      if (/^[A-Za-z0-9_-]+:/.test(line)) break;
+      const inline = line.match(/^\s*-\s*\{(.+)\}\s*$/);
+      if (inline) {
+        const nm = inline[1].match(/name\s*:\s*["']?([^,"'}]+)["']?/);
+        const tp = inline[1].match(/type\s*:\s*["']?([^,"'}]+)["']?/);
+        nodes.push({ name: (nm ? nm[1] : '节点').trim(), type: (tp ? tp[1] : 'PROXY').trim() });
+        cur = null;
+        continue;
+      }
+      const startItem = line.match(/^\s*-\s+([A-Za-z0-9_-]+)\s*:\s*(.+)$/);
+      if (startItem) {
+        if (cur) nodes.push(cur);
+        cur = { name: '', type: '' };
+        const k = startItem[1].toLowerCase(), v = startItem[2].trim().replace(/^["']|["']$/g, '');
+        if (k === 'name') cur.name = v;
+        if (k === 'type') cur.type = v;
+        continue;
+      }
+      const prop = line.match(/^\s{2,}([A-Za-z0-9_-]+)\s*:\s*(.+)$/);
+      if (prop && cur) {
+        const k = prop[1].toLowerCase(), v = prop[2].trim().replace(/^["']|["']$/g, '');
+        if (k === 'name' && !cur.name) cur.name = v;
+        if (k === 'type' && !cur.type) cur.type = v;
+      }
+    }
+    if (cur && (cur.name || cur.type)) nodes.push({ name: cur.name || '节点', type: cur.type || 'PROXY' });
+  }
+  return nodes;
+}
+
+function openNodePreview(id) {
+  const p = (state.snapshot.profiles || []).find(x => x.id === id);
+  if (!p) return;
+  state.previewNodes = parseNodesFromContent(p.content);
+  document.getElementById('nodesModalTitle').textContent = `${p.name} · 共解析 ${state.previewNodes.length} 个节点`;
+  document.getElementById('nodeFilterInput').value = '';
+  renderNodePreview();
+  openModal('nodesModal');
+}
+
+function renderNodePreview() {
+  const q = (document.getElementById('nodeFilterInput').value || '').trim().toLowerCase();
+  const list = state.previewNodes.filter(n => !q || n.name.toLowerCase().includes(q) || n.type.toLowerCase().includes(q));
+  const el = document.getElementById('nodesGrid');
+  if (!list.length) {
+    el.innerHTML = '<div class="empty" style="grid-column:1/-1;">没有匹配到节点（如果该订阅使用外部 proxy-providers，请以手机端实测节点为准）</div>';
+    return;
+  }
+  el.innerHTML = list.map(n => `
+    <div class="node-chip">
+      <div class="node-chip-name" title="${esc(n.name)}">${esc(n.name)}</div>
+      <div class="node-chip-type mono">${esc(n.type)}</div>
+    </div>`).join('');
+}
+
+function importLocalYaml(input) {
+  const file = input.files && input.files[0];
+  if (!file) return;
+  const reader = new FileReader();
+  reader.onload = () => {
+    const content = String(reader.result || '');
+    document.getElementById('pmContent').value = content;
+    if (!document.getElementById('pmName').value.trim()) {
+      document.getElementById('pmName').value = file.name.replace(/\.(yaml|yml|txt|conf)$/i, '');
+    }
+    document.getElementById('pmKind').value = content.includes('proxies:') ? 'yaml' : 'links';
+    toast(`已载入文件 ${file.name}`);
+  };
+  reader.readAsText(file, 'utf-8');
+  input.value = '';
+}
+
+function openProfileModal(id = '') {
+  const p = id ? (state.snapshot.profiles || []).find(x => x.id === id) : null;
+  document.getElementById('profileModalTitle').textContent = p ? '编辑配置' : '新增配置';
+  document.getElementById('pmId').value = p ? p.id : '';
+  document.getElementById('pmName').value = p ? p.name : '';
+  document.getElementById('pmKind').value = p ? p.kind : 'url';
+  document.getElementById('pmUrl').value = p ? (p.url || '') : '';
+  document.getElementById('pmContent').value = p ? (p.content || '') : '';
+  openModal('profileModal');
+}
+
+async function fetchSubFromServer() {
+  const url = document.getElementById('pmUrl').value.trim();
+  if (!url) return toast('请先输入订阅链接');
+  const btn = document.getElementById('fetchSubBtn');
+  btn.disabled = true; btn.textContent = '拉取中…';
+  try {
+    const res = await api('/web/fetch-sub', 'POST', { url });
+    if (!document.getElementById('pmName').value.trim() && res.title) {
+      document.getElementById('pmName').value = res.title;
+    }
+    document.getElementById('pmKind').value = 'url';
+    document.getElementById('pmContent').value = res.content;
+    toast(`拉取成功，识别约 ${res.nodeCount} 个节点`);
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false; btn.textContent = '拉取订阅';
+  }
 }
 
 async function pushSnapshot(force = false) {
@@ -742,39 +1308,6 @@ async function pushSnapshot(force = false) {
   renderProfiles();
 }
 
-function openProfileModal(id = '') {
-  const p = id ? (state.snapshot.profiles || []).find(x => x.id === id) : null;
-  document.getElementById('profileModalTitle').textContent = p ? '编辑配置' : '新增配置';
-  document.getElementById('pmId').value = p ? p.id : '';
-  document.getElementById('pmName').value = p ? p.name : '';
-  document.getElementById('pmKind').value = p ? p.kind : 'url';
-  document.getElementById('pmUrl').value = p ? (p.url || '') : '';
-  document.getElementById('pmContent').value = p ? (p.content || '') : '';
-  openModal('profileModal');
-}
-
-async function fetchSubFromServer() {
-  const url = document.getElementById('pmUrl').value.trim();
-  if (!url) return toast('请先输入订阅链接');
-  const btn = document.getElementById('fetchSubBtn');
-  btn.disabled = true;
-  btn.textContent = '拉取中...';
-  try {
-    const res = await api('/web/fetch-sub', 'POST', { url });
-    if (!document.getElementById('pmName').value.trim() && res.title) {
-      document.getElementById('pmName').value = res.title;
-    }
-    document.getElementById('pmKind').value = 'url';
-    document.getElementById('pmContent').value = res.content;
-    toast(`拉取成功，识别到约 ${res.nodeCount} 个节点`);
-  } catch (err) {
-    toast(err.message);
-  } finally {
-    btn.disabled = false;
-    btn.textContent = '拉取内容';
-  }
-}
-
 async function saveProfileFromModal() {
   const id = document.getElementById('pmId').value.trim() || Math.random().toString(16).slice(2, 10);
   const name = document.getElementById('pmName').value.trim();
@@ -782,30 +1315,18 @@ async function saveProfileFromModal() {
   const url = document.getElementById('pmUrl').value.trim();
   const content = document.getElementById('pmContent').value.trim();
   if (!name) return toast('请填写配置名称');
-  if (!content) return toast('配置内容不能为空（订阅链接可先点「拉取内容」）');
+  if (!content) return toast('配置内容不能为空（订阅链接可先点「拉取订阅」）');
 
   const now = Date.now();
   const list = [...(state.snapshot.profiles || [])];
   const idx = list.findIndex(x => x.id === id);
   const old = idx >= 0 ? list[idx] : {};
-  const item = {
-    ...old,
-    id, name, kind,
-    url: kind === 'url' ? url : '',
-    content,
-    updatedAt: now,
-    nodeCount: 0,
-  };
+  const item = { ...old, id, name, kind, url: kind === 'url' ? url : '', content, updatedAt: now, nodeCount: 0 };
   if (idx >= 0) list[idx] = item; else list.push(item);
 
   state.snapshot.profiles = list;
-  if (state.snapshot.deletedProfiles && state.snapshot.deletedProfiles[id]) {
-    delete state.snapshot.deletedProfiles[id];
-  }
-  if (!state.snapshot.activeId) {
-    state.snapshot.activeId = id;
-    state.snapshot.activeUpdatedAt = now;
-  }
+  if (state.snapshot.deletedProfiles && state.snapshot.deletedProfiles[id]) delete state.snapshot.deletedProfiles[id];
+  if (!state.snapshot.activeId) { state.snapshot.activeId = id; state.snapshot.activeUpdatedAt = now; }
 
   try {
     await pushSnapshot(true);
@@ -822,10 +1343,8 @@ async function setActiveProfile(id) {
   state.snapshot.activeUpdatedAt = Date.now();
   try {
     await pushSnapshot(true);
-    toast('已切换云端默认配置');
-  } catch (err) {
-    toast(err.message);
-  }
+    toast('已切换云端当前配置');
+  } catch (err) { toast(err.message); }
 }
 
 async function deleteProfile(id) {
@@ -841,9 +1360,159 @@ async function deleteProfile(id) {
   try {
     await pushSnapshot(true);
     toast('已删除并同步到云端');
-  } catch (err) {
-    toast(err.message);
+  } catch (err) { toast(err.message); }
+}
+
+// ---------- Devices ----------
+function deviceIconSvg(platform, name) {
+  if (platform === 'android' || /Android|手机|OPPO|realme|Xiaomi|Redmi|OnePlus|vivo|Pixel|Samsung/i.test(name)) {
+    return '<svg class="ic" viewBox="0 0 24 24"><rect x="6" y="2" width="12" height="20" rx="2.5"/><line x1="12" y1="18" x2="12.01" y2="18"/></svg>';
   }
+  return '<svg class="ic" viewBox="0 0 24 24"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>';
+}
+
+async function loadSessions() {
+  try {
+    const data = await api('/auth/sessions');
+    state.sessions = data.sessions || [];
+    renderStats();
+    renderDevices();
+  } catch (err) { toast(err.message); }
+}
+
+function renderDevices() {
+  const el = document.getElementById('deviceList');
+  const rows = state.sessions || [];
+  if (!rows.length) {
+    el.innerHTML = '<div class="empty">暂无已登录设备</div>';
+    return;
+  }
+  const now = Date.now();
+  el.innerHTML = rows.map(s => {
+    const recent = (now - (s.lastSeenAt || 0)) < 10 * 60 * 1000;
+    const modeBadge = s.modeTag === 'vpn'
+      ? '<span class="pill pill-blue" style="padding:1px 8px;font-size:11px;">无 Root VPN</span>'
+      : s.modeTag === 'root'
+      ? '<span class="pill pill-warn" style="padding:1px 8px;font-size:11px;">Root 透明代理</span>'
+      : s.platform === 'web'
+      ? '<span class="pill" style="padding:1px 8px;font-size:11px;">网页端</span>'
+      : '<span class="pill" style="padding:1px 8px;font-size:11px;">Android</span>';
+    const ips = Array.isArray(s.ipHistory) && s.ipHistory.length ? s.ipHistory : [s.lastIp].filter(Boolean);
+    const showAllIps = !!state.expandedIpDevices[s.id];
+    const ipExtra = ips.length > 1
+      ? `<button type="button" class="btn btn-ghost btn-xs mono" style="padding:1px 7px;" onclick="toggleIpList(${s.id})">${showAllIps ? '收起' : `曾用 ${ips.length} 个 IP`}</button>`
+      : '';
+    const ipDrawer = showAllIps && ips.length > 1
+      ? `<div class="ip-chips">${ips.map((ip, idx) => `<span class="ip-chip mono">${esc(ip)}${idx === 0 ? ' (最新)' : ''}</span>`).join('')}</div>`
+      : '';
+    const subModel = s.deviceAlias ? `型号：${esc(s.rawDeviceName)} · ` : '';
+
+    return `
+      <div class="device-card ${s.isCurrent ? 'is-current' : ''}">
+        <div class="device-left">
+          <div class="device-avatar">${deviceIconSvg(s.platform, s.rawDeviceName || s.deviceName)}</div>
+          <div style="min-width:0;flex:1;">
+            <div class="device-name">
+              <span>${esc(s.deviceName)}</span>
+              ${s.isCurrent ? '<span class="pill pill-green" style="padding:1px 8px;font-size:11px;"><span class="dot"></span>当前设备</span>' : ''}
+              ${!s.isCurrent && recent ? '<span class="pill pill-green" style="padding:1px 8px;font-size:11px;"><span class="dot"></span>刚刚活跃</span>' : ''}
+              ${modeBadge}
+            </div>
+            <div class="device-sub">
+              <span>${subModel}最新 IP：<span class="mono">${esc(s.lastIp || '-')}</span></span>
+              ${ipExtra}
+              <span>活跃：${fmtRelative(s.lastSeenAt)} <span class="mono">(${fmtTime(s.lastSeenAt)})</span></span>
+            </div>
+            ${ipDrawer}
+          </div>
+        </div>
+        <div class="actions">
+          <button class="btn btn-soft btn-xs" onclick="openAliasModal(${s.id})">改备注</button>
+          ${s.isCurrent ? '' : `<button class="btn btn-danger btn-xs" onclick="revokeSession(${s.id})">踢下线</button>`}
+        </div>
+      </div>`;
+  }).join('');
+}
+
+function toggleIpList(sid) {
+  state.expandedIpDevices[sid] = !state.expandedIpDevices[sid];
+  renderDevices();
+}
+
+function openAliasModal(sid) {
+  const s = state.sessions.find(x => x.id === sid);
+  if (!s) return;
+  document.getElementById('aliasSid').value = sid;
+  document.getElementById('aliasRaw').value = s.rawDeviceName || s.deviceName;
+  document.getElementById('aliasInput').value = s.deviceAlias || '';
+  openModal('aliasModal');
+}
+
+async function saveDeviceAlias() {
+  const sid = document.getElementById('aliasSid').value;
+  const alias = document.getElementById('aliasInput').value.trim();
+  try {
+    await api('/auth/sessions/' + sid, 'PATCH', { alias });
+    closeModal('aliasModal');
+    toast(alias ? `已备注为「${alias}」` : '已恢复默认设备名');
+    await loadSessions();
+  } catch (err) { toast(err.message); }
+}
+
+async function dedupeSessions() {
+  try {
+    const res = await api('/auth/sessions/dedupe', 'POST');
+    await loadSessions();
+    toast(res.removed > 0 ? `已合并清理 ${res.removed} 条重复设备记录` : '所有设备记录均已去重，无需清理');
+  } catch (err) { toast(err.message); }
+}
+
+async function revokeSession(id) {
+  if (!confirm('确定让该设备退出登录？')) return;
+  try {
+    await api('/auth/sessions/' + id, 'DELETE');
+    toast('已踢下线');
+    await loadSessions();
+  } catch (err) { toast(err.message); }
+}
+
+async function revokeOtherSessions() {
+  if (!confirm('确定让除当前网页外的其他所有已登录设备全部下线？')) return;
+  try {
+    const res = await api('/auth/sessions/revoke-others', 'POST');
+    toast(`已踢下线其余 ${res.revokedCount} 台设备`);
+    await loadSessions();
+  } catch (err) { toast(err.message); }
+}
+
+// ---------- Settings ----------
+function renderSettingsForm() {
+  const s = state.snapshot.settings || {};
+  document.getElementById('setMode').value = s.mode || 'rule';
+  document.getElementById('setRulePreset').value = s.rulePreset || 'smart';
+  document.getElementById('setDnsPreset').value = s.dnsPreset || 'cn';
+  document.getElementById('setCustomDns').value = s.customDns || '';
+  document.getElementById('setAdBlock').checked = !!s.adBlock;
+  document.getElementById('setIpv6').checked = !!s.ipv6;
+  document.getElementById('setSkipTls').checked = !!s.skipTlsVerify;
+  document.getElementById('setBootStart').checked = !!s.bootStart;
+  document.getElementById('setRulesTop').value = s.customRulesTop || '';
+  document.getElementById('setRulesBottom').value = s.customRulesBottom || '';
+  updateRuleCounts();
+}
+
+function updateRuleCounts() {
+  const countLines = id => (document.getElementById(id).value || '').split(/\r?\n/).filter(l => l.trim() && !l.trim().startsWith('#')).length;
+  document.getElementById('topRuleCount').textContent = countLines('setRulesTop');
+  document.getElementById('botRuleCount').textContent = countLines('setRulesBottom');
+}
+
+function insertRule(id, line) {
+  const el = document.getElementById(id);
+  const cur = el.value.trim();
+  el.value = cur ? cur + '\n' + line : line;
+  updateRuleCounts();
+  el.focus();
 }
 
 async function saveSettingsToCloud() {
@@ -864,44 +1533,42 @@ async function saveSettingsToCloud() {
   try {
     await pushSnapshot(true);
     toast('规则与设置已同步到云端');
-  } catch (err) {
-    toast(err.message);
-  }
+  } catch (err) { toast(err.message); }
 }
 
-async function loadSessions() {
+// ---------- Activity Logs ----------
+async function loadLogs() {
   try {
-    const data = await api('/auth/sessions');
-    const tbody = document.getElementById('sessionsBody');
-    const rows = data.sessions || [];
-    if (!rows.length) {
-      tbody.innerHTML = '<tr><td colspan="5" class="empty">暂无设备</td></tr>';
+    const data = await api('/sync/logs');
+    state.logs = data.logs || [];
+    const el = document.getElementById('logList');
+    if (!state.logs.length) {
+      el.innerHTML = '<div class="empty">暂无动态记录，后续登录和云同步操作会自动记录在这里。</div>';
       return;
     }
-    tbody.innerHTML = rows.map(s => `
-      <tr>
-        <td>${esc(s.deviceName)} ${s.isCurrent ? '<span class="badge badge-green">当前</span>' : ''}</td>
-        <td>${esc(s.platform)}</td>
-        <td>${esc(s.lastIp)}</td>
-        <td>${fmtTime(s.lastSeenAt)}</td>
-        <td>${s.isCurrent ? '-' : `<button class="btn btn-danger btn-sm" onclick="revokeSession(${s.id})">踢下线</button>`}</td>
-      </tr>`).join('');
-  } catch (err) {
-    toast(err.message);
-  }
+    const tagMap = {
+      login: ['登录', 'pill-green'],
+      logout: ['退出', 'pill'],
+      sync_push: ['云同步', 'pill-blue'],
+      revoke: ['下线设备', 'pill-red'],
+      password: ['改密码', 'pill-warn'],
+    };
+    el.innerHTML = state.logs.map(l => {
+      const [label, cls] = tagMap[l.action] || [l.action, 'pill'];
+      return `
+        <div class="log-row">
+          <div class="log-left">
+            <span class="pill ${cls}" style="padding:2px 8px;font-size:11.5px;">${esc(label)}</span>
+            <strong>${esc(l.deviceName || '未知设备')}</strong>
+            <span>${esc(l.detail)}</span>
+          </div>
+          <div class="log-time mono">${esc(l.ip || '')} · ${fmtRelative(l.createdAt)} (${fmtTime(l.createdAt)})</div>
+        </div>`;
+    }).join('');
+  } catch (err) { toast(err.message); }
 }
 
-async function revokeSession(id) {
-  if (!confirm('确定让该设备退出登录？')) return;
-  try {
-    await api('/auth/sessions/' + id, 'DELETE');
-    toast('已踢下线');
-    loadSessions();
-  } catch (err) {
-    toast(err.message);
-  }
-}
-
+// ---------- Password ----------
 function openPasswordModal() {
   document.getElementById('pwOld').value = '';
   document.getElementById('pwNew').value = '';
@@ -918,61 +1585,90 @@ async function changePassword() {
     });
     closeModal('passwordModal');
     toast('密码修改成功');
-  } catch (err) {
-    toast(err.message);
-  }
+  } catch (err) { toast(err.message); }
 }
 
 // ---------- Admin ----------
+async function loadAdminOverview() {
+  try {
+    const o = await api('/admin/overview');
+    state.overview = o;
+    const strip = document.getElementById('adminSysStrip');
+    strip.classList.remove('hidden');
+    strip.innerHTML = `
+      <span>总账号：<strong>${o.totalUsers}</strong>（启用 ${o.enabledUsers}）</span>
+      <span>·</span>
+      <span>全局在线设备：<strong>${o.activeSessions} 台</strong></span>
+      <span>·</span>
+      <span>数据库占用：<strong class="mono">${fmtBytes(o.dbBytes)}</strong></span>
+      <span>·</span>
+      <span>环境：<strong class="mono">PHP ${esc(o.phpVersion)} · v${esc(o.serviceVersion)}</strong></span>`;
+  } catch (_) {}
+}
+
 async function loadUsers() {
   try {
     const data = await api('/admin/users');
-    const tbody = document.getElementById('usersBody');
-    const rows = data.users || [];
-    tbody.innerHTML = rows.map(u => `
-      <tr>
-        <td>#${u.id}</td>
-        <td><strong>${esc(u.username)}</strong></td>
-        <td>${u.role === 'admin' ? '<span class="badge badge-green">管理员</span>' : '<span class="badge badge-gray">用户</span>'}</td>
-        <td>${u.enabled ? '<span class="badge badge-green">正常</span>' : '<span class="badge badge-red">已禁用</span>'}</td>
-        <td>${u.profileCount}</td>
-        <td>v${u.revision}</td>
-        <td>${u.activeSessions}</td>
-        <td>
-          <div class="actions">
-            <button class="btn btn-soft btn-sm" onclick="resetUserPass(${u.id}, '${esc(u.username)}')">改密码</button>
-            ${u.id !== state.user.id ? `
-              <button class="btn btn-soft btn-sm" onclick="toggleUser(${u.id}, ${u.enabled ? 'false' : 'true'})">${u.enabled ? '禁用' : '启用'}</button>
-              <button class="btn btn-danger btn-sm" onclick="deleteUser(${u.id}, '${esc(u.username)}')">删除</button>
-            ` : ''}
-          </div>
-        </td>
-      </tr>`).join('');
-  } catch (err) {
-    toast(err.message);
+    state.users = data.users || [];
+    renderUsers();
+  } catch (err) { toast(err.message); }
+}
+
+function renderUsers() {
+  const q = (document.getElementById('userSearch').value || '').trim().toLowerCase();
+  const rows = (state.users || []).filter(u => !q || u.username.toLowerCase().includes(q));
+  const tbody = document.getElementById('usersBody');
+  if (!rows.length) {
+    tbody.innerHTML = '<tr><td colspan="7" class="empty">没有匹配的账号</td></tr>';
+    return;
   }
+  tbody.innerHTML = rows.map(u => `
+    <tr>
+      <td><strong>${esc(u.username)}</strong> <span class="mono" style="font-size:11.5px;color:var(--muted);">#${u.id}</span></td>
+      <td>${u.role === 'admin' ? '<span class="pill pill-green" style="padding:2px 8px;font-size:11.5px;">管理员</span>' : '<span class="pill" style="padding:2px 8px;font-size:11.5px;">普通用户</span>'}</td>
+      <td>${u.enabled ? '<span class="pill pill-green" style="padding:2px 8px;font-size:11.5px;">正常</span>' : '<span class="pill pill-red" style="padding:2px 8px;font-size:11.5px;">已禁用</span>'}</td>
+      <td class="mono">${u.profileCount} 配置 · ${u.nodeCount || 0} 节点</td>
+      <td class="mono">${u.activeSessions} 台</td>
+      <td class="mono" style="font-size:12px;color:var(--muted);">${fmtRelative(u.syncUpdatedAt)}</td>
+      <td>
+        <div class="actions" style="gap:5px;">
+          <button class="btn btn-soft btn-xs" onclick="resetUserPass(${u.id}, '${esc(u.username)}')">改密</button>
+          ${u.activeSessions > 0 ? `<button class="btn btn-soft btn-xs" onclick="kickUserAll(${u.id}, '${esc(u.username)}')">全员下线</button>` : ''}
+          ${u.id !== state.user.id ? `
+            <button class="btn btn-soft btn-xs" onclick="toggleUser(${u.id}, ${u.enabled ? 'false' : 'true'})">${u.enabled ? '禁用' : '启用'}</button>
+            <button class="btn btn-danger btn-xs" onclick="deleteUser(${u.id}, '${esc(u.username)}')">删除</button>
+          ` : ''}
+        </div>
+      </td>
+    </tr>`).join('');
+}
+
+function genRandomPass(inputId) {
+  const chars = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789';
+  let out = '';
+  const arr = new Uint32Array(12);
+  crypto.getRandomValues(arr);
+  for (let i = 0; i < arr.length; i++) out += chars[arr[i] % chars.length];
+  document.getElementById(inputId).value = out;
 }
 
 function openCreateUserModal() {
   document.getElementById('nuName').value = '';
-  document.getElementById('nuPass').value = '';
+  genRandomPass('nuPass');
   document.getElementById('nuRole').value = 'user';
   openModal('createUserModal');
 }
 
 async function createUser() {
+  const username = document.getElementById('nuName').value.trim();
+  const password = document.getElementById('nuPass').value;
+  const role = document.getElementById('nuRole').value;
   try {
-    await api('/admin/users', 'POST', {
-      username: document.getElementById('nuName').value.trim(),
-      password: document.getElementById('nuPass').value,
-      role: document.getElementById('nuRole').value,
-    });
+    await api('/admin/users', 'POST', { username, password, role });
     closeModal('createUserModal');
-    toast('账号已创建');
-    loadUsers();
-  } catch (err) {
-    toast(err.message);
-  }
+    copyText(`云同步地址：https://diwx.cn/clash\n账号：${username}\n密码：${password}`, '账号已创建，登录信息已复制');
+    loadUsers(); loadAdminOverview();
+  } catch (err) { toast(err.message); }
 }
 
 async function resetUserPass(id, username) {
@@ -980,21 +1676,26 @@ async function resetUserPass(id, username) {
   if (!pwd) return;
   try {
     await api('/admin/users/' + id, 'PATCH', { password: pwd });
-    toast('密码已重置，该账号旧登录已失效');
+    toast('密码已重置，该账号旧登录已全部失效');
     loadUsers();
-  } catch (err) {
-    toast(err.message);
-  }
+  } catch (err) { toast(err.message); }
+}
+
+async function kickUserAll(id, username) {
+  if (!confirm(`确定强制账号「${username}」的所有设备下线？`)) return;
+  try {
+    const res = await api(`/admin/users/${id}/revoke-sessions`, 'POST');
+    toast(`已强制下线 ${res.revokedCount} 台设备`);
+    loadUsers(); loadAdminOverview();
+  } catch (err) { toast(err.message); }
 }
 
 async function toggleUser(id, enable) {
   try {
     await api('/admin/users/' + id, 'PATCH', { enabled: enable });
     toast(enable ? '已启用账号' : '已禁用账号');
-    loadUsers();
-  } catch (err) {
-    toast(err.message);
-  }
+    loadUsers(); loadAdminOverview();
+  } catch (err) { toast(err.message); }
 }
 
 async function deleteUser(id, username) {
@@ -1002,18 +1703,13 @@ async function deleteUser(id, username) {
   try {
     await api('/admin/users/' + id, 'DELETE');
     toast('账号已删除');
-    loadUsers();
-  } catch (err) {
-    toast(err.message);
-  }
+    loadUsers(); loadAdminOverview();
+  } catch (err) { toast(err.message); }
 }
 
-// Init
+// ---------- Init ----------
 (async function init() {
-  if (!state.token) {
-    showLogin();
-    return;
-  }
+  if (!state.token) { showLogin(); return; }
   try {
     const me = await api('/auth/me');
     state.user = me.user;

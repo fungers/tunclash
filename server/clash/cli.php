@@ -16,6 +16,7 @@ if (PHP_SAPI !== 'cli') {
 }
 
 require_once __DIR__ . '/lib/db.php';
+require_once __DIR__ . '/lib/auth.php';
 
 $pdo = clash_db();
 $cmd = $argv[1] ?? '';
@@ -89,6 +90,12 @@ switch ($cmd) {
         foreach ($rows as $r) {
             echo sprintf("#%d %s role=%s enabled=%d\n", $r['id'], $r['username'], $r['role'], $r['enabled']);
         }
+        break;
+    }
+
+    case 'dedupe-sessions': {
+        $removed = clash_dedupe_sessions($pdo);
+        echo "DEDUPED removed={$removed}\n";
         break;
     }
 

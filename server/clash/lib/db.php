@@ -6,7 +6,7 @@ declare(strict_types=1);
  * Stores all data inside ./data/clash.sqlite (blocked from public web access by Nginx).
  */
 
-const CLASH_SYNC_VERSION = '1.0.0';
+const CLASH_SYNC_VERSION = '1.2.0';
 const CLASH_DATA_DIR = __DIR__ . '/../data';
 const CLASH_DB_PATH = CLASH_DATA_DIR . '/clash.sqlite';
 
@@ -40,6 +40,15 @@ function clash_db(): PDO {
     return $pdo;
 }
 
+function clash_table_columns(PDO $pdo, string $table): array {
+    $stmt = $pdo->query("PRAGMA table_info({$table})");
+    $cols = [];
+    foreach ($stmt->fetchAll() as $row) {
+        $cols[$row['name']] = true;
+    }
+    return $cols;
+}
+
 function clash_migrate(PDO $pdo): void {
     $pdo->exec(<<<'SQL'
 CREATE TABLE IF NOT EXISTS users (
@@ -58,8 +67,12 @@ CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT NOT NULL UNIQUE,
     device_id TEXT NOT NULL DEFAULT '',
     device_name TEXT NOT NULL DEFAULT '',
+    device_key TEXT NOT NULL DEFAULT '',
+    device_alias TEXT NOT NULL DEFAULT '',
+    mode_tag TEXT NOT NULL DEFAULT '',
     platform TEXT NOT NULL DEFAULT 'android',
     last_ip TEXT NOT NULL DEFAULT '',
+    ip_history_json TEXT NOT NULL DEFAULT '[]',
     last_seen_at INTEGER NOT NULL,
     expires_at INTEGER NOT NULL,
     created_at INTEGER NOT NULL,
@@ -68,6 +81,15 @@ CREATE TABLE IF NOT EXISTS sessions (
 
 CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_expires ON sessions(expires_at);
+
+CREATE TABLE IF NOT EXISTS device_aliases (
+    user_id INTEGER NOT NULL,
+    device_key TEXT NOT NULL,
+    alias TEXT NOT NULL DEFAULT '',
+    updated_at INTEGER NOT NULL,
+    PRIMARY KEY (user_id, device_key),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS sync_states (
     user_id INTEGER PRIMARY KEY,
@@ -85,6 +107,19 @@ CREATE TABLE IF NOT EXISTS sync_states (
     FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS sync_logs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    action TEXT NOT NULL,
+    device_name TEXT NOT NULL DEFAULT '',
+    ip TEXT NOT NULL DEFAULT '',
+    detail TEXT NOT NULL DEFAULT '',
+    created_at INTEGER NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_sync_logs_user ON sync_logs(user_id, id DESC);
+
 CREATE TABLE IF NOT EXISTS login_attempts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     key_hash TEXT NOT NULL,
@@ -93,9 +128,52 @@ CREATE TABLE IF NOT EXISTS login_attempts (
 
 CREATE INDEX IF NOT EXISTS idx_login_attempts_key ON login_attempts(key_hash, attempted_at);
 SQL);
+
+    // Non-destructive column migrations for existing deployments
+    $sessCols = clash_table_columns($pdo, 'sessions');
+    if (!isset($sessCols['device_key'])) {
+        $pdo->exec("ALTER TABLE sessions ADD COLUMN device_key TEXT NOT NULL DEFAULT ''");
+    }
+    if (!isset($sessCols['device_alias'])) {
+        $pdo->exec("ALTER TABLE sessions ADD COLUMN device_alias TEXT NOT NULL DEFAULT ''");
+    }
+    if (!isset($sessCols['mode_tag'])) {
+        $pdo->exec("ALTER TABLE sessions ADD COLUMN mode_tag TEXT NOT NULL DEFAULT ''");
+    }
+    if (!isset($sessCols['ip_history_json'])) {
+        $pdo->exec("ALTER TABLE sessions ADD COLUMN ip_history_json TEXT NOT NULL DEFAULT '[]'");
+    }
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_sessions_device_key ON sessions(user_id, device_key);');
 }
 
 function clash_ensure_sync_row(PDO $pdo, int $userId): void {
     $stmt = $pdo->prepare('INSERT OR IGNORE INTO sync_states (user_id) VALUES (:uid)');
     $stmt->execute([':uid' => $userId]);
+}
+
+function clash_log_event(PDO $pdo, int $userId, string $action, string $deviceName, string $ip, string $detail): void {
+    try {
+        $stmt = $pdo->prepare(<<<'SQL'
+INSERT INTO sync_logs (user_id, action, device_name, ip, detail, created_at)
+VALUES (:uid, :act, :dev, :ip, :detail, :t)
+SQL);
+        $stmt->execute([
+            ':uid' => $userId,
+            ':act' => substr($action, 0, 32),
+            ':dev' => substr($deviceName, 0, 120),
+            ':ip' => substr($ip, 0, 64),
+            ':detail' => substr($detail, 0, 300),
+            ':t' => clash_now_ms(),
+        ]);
+        // Keep only the latest 40 logs per user so SQLite stays tiny.
+        $pdo->prepare(<<<'SQL'
+DELETE FROM sync_logs
+WHERE user_id = :uid
+  AND id NOT IN (
+      SELECT id FROM sync_logs WHERE user_id = :uid2 ORDER BY id DESC LIMIT 40
+  )
+SQL)->execute([':uid' => $userId, ':uid2' => $userId]);
+    } catch (Throwable $e) {
+        // Logging must never break primary API flow.
+    }
 }

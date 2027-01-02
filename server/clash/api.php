@@ -131,6 +131,7 @@ try {
     if ($method === 'POST' && $route === '/auth/logout') {
         $auth = clash_require_auth($pdo);
         $pdo->prepare('DELETE FROM sessions WHERE id = :sid')->execute([':sid' => $auth['sessionId']]);
+        clash_log_event($pdo, $auth['userId'], 'logout', $auth['deviceName'], $auth['ip'], '主动退出登录');
         clash_json_ok(['loggedOut' => true]);
     }
 
@@ -170,13 +171,24 @@ try {
             $pdo->prepare('DELETE FROM sessions WHERE user_id = :uid AND id != :sid')
                 ->execute([':uid' => $auth['userId'], ':sid' => $auth['sessionId']]);
         }
+        clash_log_event(
+            $pdo,
+            $auth['userId'],
+            'password',
+            $auth['deviceName'],
+            $auth['ip'],
+            $revokeOthers ? '修改密码并强制其他设备下线' : '修改账号密码'
+        );
         clash_json_ok(['changed' => true]);
     }
 
     if ($method === 'GET' && $route === '/auth/sessions') {
         $auth = clash_require_auth($pdo);
+        // Ensure legacy rows are normalized & deduplicated cleanly on read
+        clash_dedupe_sessions($pdo, $auth['userId']);
         $stmt = $pdo->prepare(<<<'SQL'
-SELECT id, device_id, device_name, platform, last_ip, last_seen_at, created_at
+SELECT id, device_id, device_name, device_key, device_alias, mode_tag,
+       platform, last_ip, ip_history_json, last_seen_at, created_at
 FROM sessions
 WHERE user_id = :uid AND expires_at >= :now
 ORDER BY last_seen_at DESC
@@ -185,12 +197,23 @@ SQL);
         $rows = $stmt->fetchAll();
         $items = [];
         foreach ($rows as $r) {
+            $ips = json_decode((string) ($r['ip_history_json'] ?? '[]'), true);
+            if (!is_array($ips) || empty($ips)) {
+                $ips = !empty($r['last_ip']) ? [(string) $r['last_ip']] : [];
+            }
+            $alias = trim((string) ($r['device_alias'] ?? ''));
+            $rawName = (string) $r['device_name'];
             $items[] = [
                 'id' => (int) $r['id'],
                 'deviceId' => (string) $r['device_id'],
-                'deviceName' => (string) $r['device_name'],
+                'deviceName' => $alias !== '' ? $alias : $rawName,
+                'rawDeviceName' => $rawName,
+                'deviceAlias' => $alias,
+                'deviceKey' => (string) ($r['device_key'] ?? ''),
+                'modeTag' => (string) ($r['mode_tag'] ?? ''),
                 'platform' => (string) $r['platform'],
                 'lastIp' => (string) $r['last_ip'],
+                'ipHistory' => $ips,
                 'lastSeenAt' => (int) $r['last_seen_at'],
                 'createdAt' => (int) $r['created_at'],
                 'isCurrent' => ((int) $r['id'] === $auth['sessionId']),
@@ -199,11 +222,54 @@ SQL);
         clash_json_ok(['sessions' => $items]);
     }
 
+    if ($method === 'PATCH' && preg_match('#^/auth/sessions/(\d+)$#', $route, $m)) {
+        $auth = clash_require_auth($pdo);
+        $sid = (int) $m[1];
+        $body = clash_read_json_body();
+        $alias = trim((string) ($body['alias'] ?? ''));
+
+        $stmt = $pdo->prepare('SELECT id, device_key, device_name FROM sessions WHERE id = :sid AND user_id = :uid LIMIT 1');
+        $stmt->execute([':sid' => $sid, ':uid' => $auth['userId']]);
+        $row = $stmt->fetch();
+        if (!$row) {
+            clash_json_error(404, '设备会话不存在');
+        }
+        $dk = (string) ($row['device_key'] ?? '');
+        if ($dk === '') {
+            $norm = clash_normalize_device((string) $row['device_name'], 'android');
+            $dk = $norm['deviceKey'];
+        }
+        clash_save_device_alias($pdo, $auth['userId'], $dk, $alias);
+        clash_json_ok(['updated' => true, 'alias' => $alias]);
+    }
+
+    if ($method === 'POST' && $route === '/auth/sessions/dedupe') {
+        $auth = clash_require_auth($pdo);
+        $removed = clash_dedupe_sessions($pdo, $auth['userId']);
+        clash_json_ok(['removed' => $removed]);
+    }
+
+    if ($method === 'POST' && $route === '/auth/sessions/revoke-others') {
+        $auth = clash_require_auth($pdo);
+        $stmt = $pdo->prepare('DELETE FROM sessions WHERE user_id = :uid AND id != :sid');
+        $stmt->execute([':uid' => $auth['userId'], ':sid' => $auth['sessionId']]);
+        $count = $stmt->rowCount();
+        clash_log_event($pdo, $auth['userId'], 'revoke', $auth['deviceName'], $auth['ip'], "踢下线其余 {$count} 台设备");
+        clash_json_ok(['revokedCount' => $count]);
+    }
+
     if ($method === 'DELETE' && preg_match('#^/auth/sessions/(\d+)$#', $route, $m)) {
         $auth = clash_require_auth($pdo);
         $sid = (int) $m[1];
+        $stmt = $pdo->prepare('SELECT device_name, device_alias FROM sessions WHERE id = :sid AND user_id = :uid LIMIT 1');
+        $stmt->execute([':sid' => $sid, ':uid' => $auth['userId']]);
+        $target = $stmt->fetch();
         $pdo->prepare('DELETE FROM sessions WHERE id = :sid AND user_id = :uid')
             ->execute([':sid' => $sid, ':uid' => $auth['userId']]);
+        if ($target) {
+            $label = trim((string) ($target['device_alias'] ?: $target['device_name']));
+            clash_log_event($pdo, $auth['userId'], 'revoke', $auth['deviceName'], $auth['ip'], "将设备「{$label}」踢下线");
+        }
         clash_json_ok(['revoked' => true]);
     }
 
@@ -230,6 +296,30 @@ SQL);
         clash_json_ok($snapshot);
     }
 
+    if ($method === 'GET' && $route === '/sync/logs') {
+        $auth = clash_require_auth($pdo);
+        $stmt = $pdo->prepare(<<<'SQL'
+SELECT id, action, device_name, ip, detail, created_at
+FROM sync_logs
+WHERE user_id = :uid
+ORDER BY id DESC
+LIMIT 30
+SQL);
+        $stmt->execute([':uid' => $auth['userId']]);
+        $logs = [];
+        foreach ($stmt->fetchAll() as $r) {
+            $logs[] = [
+                'id' => (int) $r['id'],
+                'action' => (string) $r['action'],
+                'deviceName' => (string) $r['device_name'],
+                'ip' => (string) $r['ip'],
+                'detail' => (string) $r['detail'],
+                'createdAt' => (int) $r['created_at'],
+            ];
+        }
+        clash_json_ok(['logs' => $logs]);
+    }
+
     if ($method === 'POST' && $route === '/sync/push') {
         $auth = clash_require_auth($pdo);
         $body = clash_read_json_body();
@@ -245,7 +335,6 @@ SQL);
         $settings = clash_sanitize_settings($body['settings'] ?? []);
         $settingsUpdatedAt = max(0, (int) ($body['settingsUpdatedAt'] ?? 0));
 
-        // Keep activeId consistent with profiles
         if ($activeId !== '') {
             $exists = false;
             foreach ($profiles as $p) {
@@ -308,6 +397,13 @@ SQL);
             ]);
             $pdo->exec('COMMIT');
 
+            $totalNodes = 0;
+            foreach ($profiles as $p) {
+                $totalNodes += (int) ($p['nodeCount'] ?? 0);
+            }
+            $summary = "同步上传 " . count($profiles) . " 个配置（共 {$totalNodes} 个节点）";
+            clash_log_event($pdo, $auth['userId'], 'sync_push', $auth['deviceName'], $auth['ip'], $summary);
+
             clash_json_ok([
                 'revision' => $nextRev,
                 'updatedAt' => $now,
@@ -334,8 +430,31 @@ SQL);
     }
 
     // ---------- Admin routes ----------
+    if ($method === 'GET' && $route === '/admin/overview') {
+        clash_require_auth($pdo, true);
+        clash_dedupe_sessions($pdo);
+        $now = clash_now_ms();
+        $totalUsers = (int) $pdo->query('SELECT COUNT(*) FROM users')->fetchColumn();
+        $enabledUsers = (int) $pdo->query('SELECT COUNT(*) FROM users WHERE enabled = 1')->fetchColumn();
+        $sessStmt = $pdo->prepare('SELECT COUNT(*) FROM sessions WHERE expires_at >= :now');
+        $sessStmt->execute([':now' => $now]);
+        $activeSessions = (int) $sessStmt->fetchColumn();
+        $dbBytes = is_file(CLASH_DB_PATH) ? (int) filesize(CLASH_DB_PATH) : 0;
+
+        clash_json_ok([
+            'totalUsers' => $totalUsers,
+            'enabledUsers' => $enabledUsers,
+            'activeSessions' => $activeSessions,
+            'dbBytes' => $dbBytes,
+            'phpVersion' => PHP_VERSION,
+            'serviceVersion' => CLASH_SYNC_VERSION,
+            'serverTime' => $now,
+        ]);
+    }
+
     if ($method === 'GET' && $route === '/admin/users') {
         clash_require_auth($pdo, true);
+        clash_dedupe_sessions($pdo);
         $now = clash_now_ms();
         $stmt = $pdo->prepare(<<<'SQL'
 SELECT u.id, u.username, u.role, u.enabled, u.created_at, u.updated_at,
@@ -352,6 +471,12 @@ SQL);
         $users = [];
         foreach ($rows as $r) {
             $plist = json_decode((string) $r['profiles_json'], true);
+            $nodeSum = 0;
+            if (is_array($plist)) {
+                foreach ($plist as $p) {
+                    $nodeSum += (int) ($p['nodeCount'] ?? 0);
+                }
+            }
             $users[] = [
                 'id' => (int) $r['id'],
                 'username' => (string) $r['username'],
@@ -362,6 +487,7 @@ SQL);
                 'revision' => (int) $r['revision'],
                 'syncUpdatedAt' => (int) $r['sync_updated_at'],
                 'profileCount' => is_array($plist) ? count($plist) : 0,
+                'nodeCount' => $nodeSum,
                 'activeSessions' => (int) $r['active_sessions'],
             ];
         }
@@ -405,6 +531,19 @@ SQL);
         ], 201);
     }
 
+    if ($method === 'POST' && preg_match('#^/admin/users/(\d+)/revoke-sessions$#', $route, $m)) {
+        $auth = clash_require_auth($pdo, true);
+        $targetId = (int) $m[1];
+        if ($targetId === $auth['userId']) {
+            $stmt = $pdo->prepare('DELETE FROM sessions WHERE user_id = :id AND id != :sid');
+            $stmt->execute([':id' => $targetId, ':sid' => $auth['sessionId']]);
+        } else {
+            $stmt = $pdo->prepare('DELETE FROM sessions WHERE user_id = :id');
+            $stmt->execute([':id' => $targetId]);
+        }
+        clash_json_ok(['revokedCount' => $stmt->rowCount()]);
+    }
+
     if ($method === 'PATCH' && preg_match('#^/admin/users/(\d+)$#', $route, $m)) {
         $auth = clash_require_auth($pdo, true);
         $targetId = (int) $m[1];
@@ -434,7 +573,6 @@ SQL);
             $hash = password_hash($pwd, PASSWORD_DEFAULT);
             $pdo->prepare('UPDATE users SET password_hash = :ph, role = :r, enabled = :e, updated_at = :t WHERE id = :id')
                 ->execute([':ph' => $hash, ':r' => $newRole, ':e' => $newEnabled, ':t' => $now, ':id' => $targetId]);
-            // Revoke existing sessions on password reset
             $pdo->prepare('DELETE FROM sessions WHERE user_id = :id')->execute([':id' => $targetId]);
         } else {
             $pdo->prepare('UPDATE users SET role = :r, enabled = :e, updated_at = :t WHERE id = :id')
