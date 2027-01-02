@@ -34,7 +34,8 @@ class CloudApiException(
  */
 class CloudSyncApi(
     private val connectTimeoutMs: Int = 12_000,
-    private val readTimeoutMs: Int = 20_000
+    private val readTimeoutMs: Int = 20_000,
+    private val connectionOpener: (URL) -> HttpURLConnection = { it.openConnection() as HttpURLConnection }
 ) {
     fun normalizeBaseUrl(raw: String): String {
         val trimmed = raw.trim().trimEnd('/')
@@ -48,6 +49,12 @@ class CloudSyncApi(
         val base = normalizeBaseUrl(serverUrl)
         val cleanRoute = if (route.startsWith("/")) route else "/$route"
         return URL("$base/api$cleanRoute")
+    }
+
+    fun pingServer(serverUrl: String): Long {
+        val startNs = System.nanoTime()
+        request(serverUrl, "/health", "GET", token = "")
+        return ((System.nanoTime() - startNs) / 1_000_000L).coerceAtLeast(1L)
     }
 
     fun login(
@@ -152,8 +159,29 @@ class CloudSyncApi(
         token: String,
         body: JSONObject?
     ): Pair<Int, JSONObject> {
+        val maxAttempts = if (method.equals("GET", ignoreCase = true)) 2 else 1
+        var lastError: CloudApiException? = null
+        for (attempt in 1..maxAttempts) {
+            try {
+                return requestRawOnce(serverUrl, route, method, token, body)
+            } catch (e: CloudApiException) {
+                lastError = e
+                if (e.statusCode != 0 || attempt >= maxAttempts) throw e
+                runCatching { Thread.sleep(350L) }
+            }
+        }
+        throw lastError ?: CloudApiException(0, "连接同步服务器失败", unauthorized = false)
+    }
+
+    private fun requestRawOnce(
+        serverUrl: String,
+        route: String,
+        method: String,
+        token: String,
+        body: JSONObject?
+    ): Pair<Int, JSONObject> {
         val url = apiUrl(serverUrl, route)
-        val conn = (url.openConnection() as HttpURLConnection).apply {
+        val conn = connectionOpener(url).apply {
             requestMethod = method
             connectTimeout = connectTimeoutMs
             readTimeout = readTimeoutMs

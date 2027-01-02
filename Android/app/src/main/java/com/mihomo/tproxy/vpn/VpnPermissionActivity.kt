@@ -69,6 +69,10 @@ class VpnPermissionActivity : Activity() {
 object VpnPermissionCoordinator {
     private val pendingCallback = AtomicReference<((Boolean) -> Unit)?>(null)
 
+    fun setPendingCallback(onResult: (Boolean) -> Unit) {
+        pendingCallback.set(onResult)
+    }
+
     fun request(context: Context, onResult: (Boolean) -> Unit) {
         pendingCallback.set(onResult)
         runCatching { VpnPermissionActivity.launch(context) }.onFailure {

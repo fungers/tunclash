@@ -320,9 +320,12 @@ class SettingsRepository(
 
     /**
      * Applies a merged cloud snapshot into local storage WITHOUT triggering localChangeSignal.
-     * Strictly preserves device-local per-app proxy settings and controller secret.
+     * Strictly preserves device-local per-app proxy settings, proxyBackend, and controller secret.
      */
-    fun applyCloudSnapshot(snapshot: CloudSyncSnapshot): Boolean {
+    fun applyCloudSnapshot(
+        snapshot: CloudSyncSnapshot,
+        preserveVpnLocalFields: Boolean = false
+    ): Boolean {
         val changed = synchronized(writeLock) {
             val prevProfiles = _profiles.value
             val prevActive = _activeId.value
@@ -334,7 +337,10 @@ class SettingsRepository(
             val nextActive = snapshot.activeId.takeIf { it in validIds }
                 ?: nextProfiles.firstOrNull()?.id.orEmpty()
             val nextSelections = snapshot.selectedNodes.filterKeys { it in validIds }
-            val nextSettings = snapshot.settings?.applyOnto(prevSettings) ?: prevSettings
+            val nextSettings = snapshot.settings?.applyOnto(
+                prevSettings,
+                preserveVpnLocalFields = preserveVpnLocalFields
+            ) ?: prevSettings
 
             _profiles.value = nextProfiles
             deletedProfiles = snapshot.deletedProfiles.toMap()

@@ -128,6 +128,45 @@ class CloudSyncMergerTest {
     }
 
     @Test
+    fun vpnModePreservesBackendBootStartAndCompatibleTunStack() {
+        val localVpn = ProxySettings(
+            mode = "rule",
+            tunStack = "gvisor",
+            bootStart = false,
+            proxyBackend = "vpn",
+            perAppEnabled = true,
+            perAppWhitelist = true,
+            perAppPackages = setOf("0:com.android.chrome"),
+            secret = "vpn-local-secret"
+        )
+        val cloudFromRoot = SyncedProxySettings(
+            mode = "global",
+            tunStack = "system",
+            bootStart = true,
+            adBlock = true,
+            customRulesTop = "DOMAIN,example.com,DIRECT"
+        )
+
+        val appliedVpn = cloudFromRoot.applyOnto(localVpn, preserveVpnLocalFields = true)
+        assertEquals("global", appliedVpn.mode)
+        assertTrue(appliedVpn.adBlock)
+        assertEquals("DOMAIN,example.com,DIRECT", appliedVpn.customRulesTop)
+        // Non-root VPN device keeps its own backend, bootStart, compatible TUN stack, per-app, and secret
+        assertEquals("vpn", appliedVpn.proxyBackend)
+        assertFalse(appliedVpn.bootStart)
+        assertEquals("gvisor", appliedVpn.tunStack)
+        assertTrue(appliedVpn.perAppEnabled)
+        assertEquals(setOf("0:com.android.chrome"), appliedVpn.perAppPackages)
+        assertEquals("vpn-local-secret", appliedVpn.secret)
+
+        // Root mode (preserveVpnLocalFields = false) keeps original behavior untouched
+        val appliedRoot = cloudFromRoot.applyOnto(localVpn.copy(proxyBackend = "root"), preserveVpnLocalFields = false)
+        assertEquals("root", appliedRoot.proxyBackend)
+        assertTrue(appliedRoot.bootStart)
+        assertEquals("system", appliedRoot.tunStack)
+    }
+
+    @Test
     fun snapshotJsonRoundTripPreservesAllFields() {
         val original = CloudSyncSnapshot(
             revision = 5L,

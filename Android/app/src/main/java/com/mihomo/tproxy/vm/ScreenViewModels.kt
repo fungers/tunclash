@@ -54,6 +54,7 @@ class HomeViewModel(
     val cloudState: StateFlow<CloudSyncUiState> = cloudSyncRepo.uiState
     val messages: SharedFlow<String> = coreRepo.messages
     val vpnConsentRequests: SharedFlow<Intent> = coreRepo.vpnConsentRequests
+    val addProfileRequests: SharedFlow<Unit> = coreRepo.addProfileRequests
 
     fun setForeground(active: Boolean) {
         coreRepo.setForeground(active)
@@ -266,6 +267,7 @@ class SettingsViewModel(
     fun cloudUploadNow() = cloudSyncRepo.uploadNow()
     fun cloudDownloadNow(overwriteLocal: Boolean = false) = cloudSyncRepo.downloadNow(overwriteLocal)
     fun setCloudAutoSync(enabled: Boolean) = cloudSyncRepo.setAutoSync(enabled)
+    fun checkCloudLatency(force: Boolean = false) = cloudSyncRepo.checkServerLatency(force)
 
     fun setMode(mode: String) = coreRepo.setMode(mode)
     fun setProxyBackend(preference: String) = coreRepo.setProxyBackend(preference)

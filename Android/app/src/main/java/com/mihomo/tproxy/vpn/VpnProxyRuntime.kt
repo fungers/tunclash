@@ -3,6 +3,7 @@ package com.mihomo.tproxy.vpn
 import android.content.Context
 import android.net.VpnService
 import android.os.Build
+import android.os.PowerManager
 import com.mihomo.tproxy.core.CoreManager
 import com.mihomo.tproxy.core.ProxyRuntime
 import com.mihomo.tproxy.core.RuntimeBackend
@@ -167,6 +168,11 @@ class VpnProxyRuntime(private val ctx: Context) : ProxyRuntime {
         if (VpnService.prepare(ctx) != null) {
             return ShellResult(1, "vpn_permission_required", "需要授予系统 VPN 权限")
         }
+        val occupied = listOf(7890, 9090).filter { isLocalPortInUse(it) }
+        if (occupied.isNotEmpty()) {
+            val ports = occupied.joinToString("、")
+            return ShellResult(1, "port_conflict:$ports", "本地端口 $ports 已被其他应用占用")
+        }
         cleanStopFile.delete()
         val result = FhVpnService.startAndWait(
             ctx = ctx,
@@ -266,11 +272,17 @@ class VpnProxyRuntime(private val ctx: Context) : ProxyRuntime {
         liveConfigAvailable: Boolean
     ): List<Pair<String, String>> {
         val permGranted = runCatching { VpnService.prepare(ctx) == null }.getOrDefault(false)
+        val batteryIgnored = runCatching {
+            val pm = ctx.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            pm?.isIgnoringBatteryOptimizations(ctx.packageName) ?: false
+        }.getOrDefault(false)
         val physicalUplink = uplink.ifBlank { VpnNetworkObserver.currentPhysicalUplink() }
         val logKb = if (logFile.exists()) logFile.length() / 1024L else 0L
         return buildList {
             add("运行模式" to "系统 VPN 模式（无需 Root）")
             add("系统 VPN 授权" to if (permGranted) "已授权" else "待首次开启时授权")
+            add("后台电池优化" to if (batteryIgnored) "已设为无限制（后台更稳）" else "受系统限制（锁屏易断连，建议关闭优化）")
+            add("局域网直连绕过" to if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) "系统级路由排除（Android 13+）" else "内核规则直连")
             add("内置 VPN 内核" to bundledVersion())
             add("内核状态" to when {
                 liveConfigAvailable && status() -> "运行中（API 与 TUN 正常）"

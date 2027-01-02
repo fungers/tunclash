@@ -85,8 +85,12 @@ fun SubsScreen(
             Column(Modifier.weight(1f)) {
                 Text("订阅", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface)
                 Text(
-                    if (cloud.loggedIn) "云同步：${cloud.username} · v${cloud.lastRevision}"
-                    else "订阅链接 · 节点分享 · Clash 配置",
+                    when {
+                        !cloud.loggedIn -> "订阅链接 · 节点分享 · Clash 配置"
+                        cloud.serverReachable == true && cloud.latencyMs != null ->
+                            "云同步：${cloud.username} · ${cloud.latencyMs}ms"
+                        else -> "云同步：${cloud.username}"
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant
                 )

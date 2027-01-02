@@ -34,7 +34,10 @@ data class CloudSyncUiState(
     val lastRevision: Long = 0L,
     val lastSyncAt: Long = 0L,
     val lastSyncDevice: String = "",
-    val lastError: String = ""
+    val lastError: String = "",
+    val serverReachable: Boolean? = null,
+    val latencyMs: Long? = null,
+    val checkingLatency: Boolean = false
 )
 
 /**
@@ -68,32 +71,46 @@ data class SyncedProxySettings(
     val customRulesBottom: String = "",
     val bootStart: Boolean = false
 ) {
-    fun applyOnto(local: ProxySettings): ProxySettings = local.copy(
-        themeMode = themeMode,
-        mode = mode,
-        rulePreset = rulePreset,
-        dnsPreset = dnsPreset,
-        customDns = customDns,
-        ipv6 = ipv6,
-        tunStack = tunStack,
-        mtu = mtu,
-        logLevel = logLevel,
-        adBlock = adBlock,
-        adSources = adSources,
-        adUpdateHours = adUpdateHours,
-        skipTlsVerify = skipTlsVerify,
-        notifyNetworkSwitch = notifyNetworkSwitch,
-        overlayNetworkSwitch = overlayNetworkSwitch,
-        wifiPolicyEnabled = wifiPolicyEnabled,
-        wifiPolicyMode = wifiPolicyMode,
-        wifiBlacklist = wifiBlacklist,
-        wifiWhitelist = wifiWhitelist,
-        proxyOnNonWifi = proxyOnNonWifi,
-        nonWifiMode = nonWifiMode,
-        customRulesTop = customRulesTop,
-        customRulesBottom = customRulesBottom,
-        bootStart = bootStart
-    )
+    /**
+     * Applies cloud-synced settings onto [local].
+     * Always preserves device-local per-app lists, controller secret, and [ProxySettings.proxyBackend].
+     * When [preserveVpnLocalFields] is true (non-root VPN mode), also keeps local [ProxySettings.bootStart]
+     * untouched and avoids applying root-only "system" TUN stack onto VPN devices.
+     */
+    fun applyOnto(local: ProxySettings, preserveVpnLocalFields: Boolean = false): ProxySettings {
+        val resolvedTunStack = if (preserveVpnLocalFields && tunStack.equals("system", ignoreCase = true)) {
+            if (local.tunStack.equals("system", ignoreCase = true)) "gvisor" else local.tunStack
+        } else {
+            tunStack
+        }
+        val resolvedBootStart = if (preserveVpnLocalFields) local.bootStart else bootStart
+        return local.copy(
+            themeMode = themeMode,
+            mode = mode,
+            rulePreset = rulePreset,
+            dnsPreset = dnsPreset,
+            customDns = customDns,
+            ipv6 = ipv6,
+            tunStack = resolvedTunStack,
+            mtu = mtu,
+            logLevel = logLevel,
+            adBlock = adBlock,
+            adSources = adSources,
+            adUpdateHours = adUpdateHours,
+            skipTlsVerify = skipTlsVerify,
+            notifyNetworkSwitch = notifyNetworkSwitch,
+            overlayNetworkSwitch = overlayNetworkSwitch,
+            wifiPolicyEnabled = wifiPolicyEnabled,
+            wifiPolicyMode = wifiPolicyMode,
+            wifiBlacklist = wifiBlacklist,
+            wifiWhitelist = wifiWhitelist,
+            proxyOnNonWifi = proxyOnNonWifi,
+            nonWifiMode = nonWifiMode,
+            customRulesTop = customRulesTop,
+            customRulesBottom = customRulesBottom,
+            bootStart = resolvedBootStart
+        )
+    }
 
     companion object {
         fun from(s: ProxySettings): SyncedProxySettings = SyncedProxySettings(

@@ -92,7 +92,8 @@ fun HomeScreen(
     onOpenLogs: () -> Unit,
     onOpenTest: () -> Unit = {},
     onOpenConnections: () -> Unit = {},
-    onOpenApps: () -> Unit = {}
+    onOpenApps: () -> Unit = {},
+    onOpenImportProfile: () -> Unit = {}
 ) {
     val state by vm.coreState.collectAsStateWithLifecycle()
     val proxies by vm.proxiesState.collectAsStateWithLifecycle()
@@ -198,12 +199,53 @@ fun HomeScreen(
                 }
             }
 
+            // Non-root VPN onboarding card when no subscription has been imported yet
+            AnimatedVisibility(
+                visible = state.isVpnMode && state.ready && profiles.isEmpty(),
+                enter = expandVertically(ExpressiveMotion.defaultSpatial()) + fadeIn(),
+                exit = shrinkVertically(ExpressiveMotion.defaultSpatial()) + fadeOut()
+            ) {
+                FlClashDashboardCard(
+                    modifier = Modifier.padding(top = 12.dp),
+                    containerColor = cs.primaryContainer,
+                    cornerRadius = FlClashCorner.Card,
+                    contentPadding = PaddingValues(horizontal = 18.dp, vertical = 14.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(
+                                "导入订阅后开启系统 VPN",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = cs.onPrimaryContainer
+                            )
+                            Spacer(Modifier.height(2.dp))
+                            Text(
+                                "无需 Root 权限，先添加订阅链接或节点即可一键连接",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = cs.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                        }
+                        Spacer(Modifier.width(12.dp))
+                        Button(
+                            onClick = onOpenImportProfile,
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                        ) {
+                            Text("去导入", style = MaterialTheme.typography.labelLarge)
+                        }
+                    }
+                }
+            }
+
             Spacer(Modifier.height(14.dp))
 
             // Unified Hero Card: Live Public IP + Runtime Status + Bloom Start Toggle (FlClash v0.9.7 style)
             HeroIpPowerCard(
                 state = state,
                 ipState = outboundIp,
+                hasProfile = profiles.isNotEmpty(),
                 onRefreshIp = {
                     view.performHapticFeedback(HapticFeedbackConstants.CONTEXT_CLICK)
                     vm.checkOutboundIp(force = true)
@@ -510,6 +552,7 @@ fun HomeScreen(
 private fun HeroIpPowerCard(
     state: CoreUiState,
     ipState: OutboundIpState,
+    hasProfile: Boolean = true,
     onRefreshIp: () -> Unit,
     onCopyIp: (String) -> Unit,
     onToggleProxy: () -> Unit
@@ -546,6 +589,7 @@ private fun HeroIpPowerCard(
             status.ok
         )
         state.paused -> Quad("已暂停", status.warnContainer, status.onWarnContainer, status.warn)
+        state.isVpnMode && !hasProfile -> Quad("待导入订阅", status.warnContainer, status.onWarnContainer, status.warn)
         else -> Quad(
             if (state.isVpnMode) "VPN 就绪" else "未运行",
             flBlockColor(),

@@ -137,6 +137,7 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.mihomo.tproxy.ui.AddProfileDialog
 import com.mihomo.tproxy.ui.AppsScreen
+import com.mihomo.tproxy.ui.CloudLoginDialog
 import com.mihomo.tproxy.ui.ConnectionsScreen
 import com.mihomo.tproxy.ui.DiagnosticsScreen
 import com.mihomo.tproxy.ui.DisclaimerScreen
@@ -185,11 +186,15 @@ object Routes {
 
 class MainActivity : ComponentActivity() {
     private val pendingProfileUrl = mutableStateOf("")
+    private val pendingOpenAdd = mutableStateOf(false)
 
     override fun onNewIntent(intent: android.content.Intent) {
         super.onNewIntent(intent)
         setIntent(intent)
         pendingProfileUrl.value = intent.getStringExtra(AutomationContract.EXTRA_PENDING_PROFILE_URL).orEmpty()
+        if (intent.getBooleanExtra(QuickTileService.EXTRA_OPEN_ADD_PROFILE, false)) {
+            pendingOpenAdd.value = true
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -200,12 +205,15 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         val factory = AppViewModelFactory(appContainer)
         pendingProfileUrl.value = intent?.getStringExtra(AutomationContract.EXTRA_PENDING_PROFILE_URL).orEmpty()
+        pendingOpenAdd.value = intent?.getBooleanExtra(QuickTileService.EXTRA_OPEN_ADD_PROFILE, false) == true
         setContent {
             AppRoot(
                 factory = factory,
                 initialScreen = intent?.getStringExtra("screen") ?: "",
                 pendingProfileUrl = pendingProfileUrl,
-                onPendingProfileConsumed = { pendingProfileUrl.value = "" }
+                onPendingProfileConsumed = { pendingProfileUrl.value = "" },
+                pendingOpenAdd = pendingOpenAdd,
+                onPendingOpenAddConsumed = { pendingOpenAdd.value = false }
             )
         }
     }
@@ -216,7 +224,9 @@ fun AppRoot(
     factory: AppViewModelFactory,
     initialScreen: String = "",
     pendingProfileUrl: androidx.compose.runtime.State<String> = mutableStateOf(""),
-    onPendingProfileConsumed: () -> Unit = {}
+    onPendingProfileConsumed: () -> Unit = {},
+    pendingOpenAdd: androidx.compose.runtime.State<Boolean> = mutableStateOf(false),
+    onPendingOpenAddConsumed: () -> Unit = {}
 ) {
     val homeVm: HomeViewModel = viewModel(factory = factory)
     val nodesVm: NodesViewModel = viewModel(factory = factory)
@@ -260,9 +270,21 @@ fun AppRoot(
         val currentRoute = backStack?.destination?.route ?: Routes.HOME
 
         var showAdd by remember { mutableStateOf(false) }
-    LaunchedEffect(pendingProfileUrl.value) {
-        if (pendingProfileUrl.value.isNotBlank()) showAdd = true
-    }
+        var showQuickCloudLogin by remember { mutableStateOf(false) }
+        LaunchedEffect(pendingProfileUrl.value) {
+            if (pendingProfileUrl.value.isNotBlank()) showAdd = true
+        }
+        LaunchedEffect(pendingOpenAdd.value) {
+            if (pendingOpenAdd.value) {
+                showAdd = true
+                onPendingOpenAddConsumed()
+            }
+        }
+        LaunchedEffect(homeVm) {
+            homeVm.addProfileRequests.collect {
+                showAdd = true
+            }
+        }
         var firstRunHandled by rememberSaveable { mutableStateOf(false) }
         var notifPrompted by rememberSaveable { mutableStateOf(false) }
         val snackbar = remember { SnackbarHostState() }
@@ -408,7 +430,8 @@ fun AppRoot(
                                     onOpenLogs = { navController.navigate(Routes.LOGS) },
                                     onOpenTest = { navController.navigate(Routes.TEST) },
                                     onOpenConnections = { navController.navigate(Routes.CONNECTIONS) },
-                                    onOpenApps = { navController.navigate(Routes.APPS) }
+                                    onOpenApps = { navController.navigate(Routes.APPS) },
+                                    onOpenImportProfile = { showAdd = true }
                                 )
                             }
                             composable(Routes.NODES) {
@@ -547,9 +570,25 @@ fun AppRoot(
                     AddProfileDialog(
                         vm = subsVm,
                         initialText = pendingProfileUrl.value,
+                        onCloudLoginClick = if (!cloudState.loggedIn) {
+                            { showQuickCloudLogin = true }
+                        } else null,
                         onDismiss = {
                             showAdd = false
                             onPendingProfileConsumed()
+                        }
+                    )
+                }
+
+                if (showQuickCloudLogin) {
+                    CloudLoginDialog(
+                        initialServerUrl = cloudState.serverUrl,
+                        syncing = cloudState.syncing,
+                        onDismiss = { showQuickCloudLogin = false },
+                        onSubmit = { url, user, pass ->
+                            subsVm.cloudLogin(url, user, pass) { ok, _ ->
+                                if (ok) showQuickCloudLogin = false
+                            }
                         }
                     )
                 }

@@ -43,7 +43,12 @@ import java.util.Date
 import java.util.Locale
 
 @Composable
-fun AddProfileDialog(vm: SubsViewModel, onDismiss: () -> Unit, initialText: String = "") {
+fun AddProfileDialog(
+    vm: SubsViewModel,
+    onDismiss: () -> Unit,
+    initialText: String = "",
+    onCloudLoginClick: (() -> Unit)? = null
+) {
     var text by remember(initialText) { mutableStateOf(initialText) }
     var loading by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
@@ -68,6 +73,17 @@ fun AddProfileDialog(vm: SubsViewModel, onDismiss: () -> Unit, initialText: Stri
                     shape = RoundedCornerShape(16.dp),
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (onCloudLoginClick != null && !loading) {
+                    Spacer(Modifier.height(8.dp))
+                    TextButton(
+                        onClick = {
+                            onDismiss()
+                            onCloudLoginClick()
+                        }
+                    ) {
+                        Text("已有云同步账号？直接登录自动拉取节点")
+                    }
+                }
                 if (loading) {
                     Spacer(Modifier.height(12.dp))
                     Row(verticalAlignment = Alignment.CenterVertically) {

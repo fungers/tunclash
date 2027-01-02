@@ -77,7 +77,7 @@ tunclash/
 ### 4.2 安装 App
 
 ```bash
-adb install -r FhClash-v1.8.15.apk
+adb install -r FhClash-v1.8.16.apk
 ```
 
 1. 打开 **FhClash**，在 KernelSU / Magisk 弹窗中授予 Root 权限（建议记住授权）。

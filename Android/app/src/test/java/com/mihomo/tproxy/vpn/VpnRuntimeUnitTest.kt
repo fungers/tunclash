@@ -4,6 +4,7 @@ import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.core.RuntimeBackend
 import com.mihomo.tproxy.core.RuntimeBackendResolver
 import com.mihomo.tproxy.model.CoreUiState
+import com.mihomo.tproxy.model.Profile
 import com.mihomo.tproxy.model.ProxySettings
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -156,5 +157,57 @@ class VpnRuntimeUnitTest {
         assertEquals("gvisor", FhVpnService.normalizeVpnStack("unknown"))
         assertEquals("mixed", FhVpnService.normalizeVpnStack("Mixed"))
         assertEquals("system", FhVpnService.normalizeVpnStack("system"))
+    }
+
+    @Test
+    fun vpnStartGuard_blocksEmptyOrNodeLessProfilesAndAutoSelectsValidOne() {
+        val noProfiles = VpnStartGuard.checkProfiles(emptyList(), "")
+        assertTrue(noProfiles is VpnStartGuard.CheckResult.Blocked)
+
+        val emptyProfile = Profile(id = "p0", name = "空配置", kind = "yaml", content = "rules:\n  - MATCH,DIRECT", nodeCount = 0)
+        val blockedEmpty = VpnStartGuard.checkProfiles(listOf(emptyProfile), "p0")
+        assertTrue(blockedEmpty is VpnStartGuard.CheckResult.Blocked)
+
+        val validProfile = Profile(id = "p1", name = "主力订阅", kind = "url", content = sampleProfile, nodeCount = 1)
+        assertEquals(
+            VpnStartGuard.CheckResult.AutoSelectProfile("p1"),
+            VpnStartGuard.checkProfiles(listOf(emptyProfile, validProfile), "")
+        )
+        assertEquals(
+            VpnStartGuard.CheckResult.Ready,
+            VpnStartGuard.checkProfiles(listOf(validProfile), "p1")
+        )
+
+        val providerOnly = Profile(
+            id = "p2",
+            name = "Provider 订阅",
+            kind = "yaml",
+            content = "proxy-providers:\n  airport:\n    type: http\n    url: https://example.com/p.yaml\n",
+            nodeCount = 0
+        )
+        assertEquals(
+            VpnStartGuard.CheckResult.Ready,
+            VpnStartGuard.checkProfiles(listOf(providerOnly), "p2")
+        )
+    }
+
+    @Test
+    fun vpnNotificationFormatting_reflectsModePauseAndNode() {
+        assertEquals("FhClash · 规则模式", FhVpnService.formatNotificationTitle("rule", paused = false))
+        assertEquals("FhClash · 全局代理", FhVpnService.formatNotificationTitle("global", paused = false))
+        assertEquals("FhClash · 已暂停（直连）", FhVpnService.formatNotificationTitle("rule", paused = true))
+
+        assertEquals("当前节点：HK-01", FhVpnService.formatNotificationBody("rule", paused = false, nodeName = "HK-01"))
+        assertEquals("系统 VPN 运行中", FhVpnService.formatNotificationBody("rule", paused = false, nodeName = ""))
+        assertEquals("当前全部流量直连", FhVpnService.formatNotificationBody("direct", paused = false, nodeName = "HK-01"))
+        assertTrue(FhVpnService.formatNotificationBody("rule", paused = true, nodeName = "HK-01").contains("恢复"))
+    }
+
+    @Test
+    fun vpnLocalBypassCidrs_neverExcludeFakeIpRange() {
+        val v4 = FhVpnService.LOCAL_BYPASS_CIDRS_V4
+        assertTrue(v4.any { it.first == "192.168.0.0" && it.second == 16 })
+        assertTrue(v4.any { it.first == "10.0.0.0" && it.second == 8 })
+        assertFalse("Must never exclude mihomo fake-ip 198.18.0.0/15", v4.any { it.first.startsWith("198.18.") })
     }
 }

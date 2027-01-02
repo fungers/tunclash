@@ -9,17 +9,20 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.IpPrefix
 import android.net.VpnService
 import android.os.Build
 import android.os.ParcelFileDescriptor
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.mihomo.tproxy.MainActivity
+import com.mihomo.tproxy.QuickTileService
 import com.mihomo.tproxy.R
 import com.mihomo.tproxy.appContainer
 import com.mihomo.tproxy.model.ProxySettings
 import com.mihomo.tproxy.vpn.bridge.vpncore.TunCallback
 import com.mihomo.tproxy.vpn.bridge.vpncore.Vpncore
+import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CountDownLatch
@@ -41,6 +44,9 @@ class FhVpnService : VpnService() {
 
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
+
+    @Volatile
+    private var lastNotifKey = ""
 
     private val tunCallback = object : TunCallback {
         override fun protect(fd: Int): Boolean = this@FhVpnService.protect(fd)
@@ -71,7 +77,7 @@ class FhVpnService : VpnService() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        ensureForegroundNotification("正在启动系统 VPN…")
+        ensureForegroundNotification("FhClash", "正在启动系统 VPN…", paused = false)
         when (intent?.action) {
             ACTION_STOP -> {
                 stopAndTeardown(notifyExternal = false)
@@ -80,6 +86,10 @@ class FhVpnService : VpnService() {
             ACTION_USER_STOP -> {
                 stopAndTeardown(notifyExternal = true)
                 return START_NOT_STICKY
+            }
+            ACTION_TOGGLE_PAUSE -> {
+                onTogglePauseListener?.invoke()
+                return START_STICKY
             }
             ACTION_START -> {
                 val req = pendingStartRequest.getAndSet(null)
@@ -90,7 +100,8 @@ class FhVpnService : VpnService() {
                             stopAndTeardown(notifyExternal = false)
                             req.complete(Result.failure(IllegalStateException(err)))
                         } else {
-                            updateForegroundNotification("系统 VPN 运行中")
+                            refreshNotification(req.settings.mode, paused = false, nodeName = "")
+                            QuickTileService.requestRefresh(this@FhVpnService)
                             req.complete(Result.success(Unit))
                         }
                     }, "FhVpnService-start").start()
@@ -133,6 +144,7 @@ class FhVpnService : VpnService() {
         synchronized(tunLock) {
             teardownTunLocked()
         }
+        QuickTileService.requestRefresh(this)
         super.onDestroy()
     }
 
@@ -159,11 +171,30 @@ class FhVpnService : VpnService() {
             Log.e(TAG, "Failed to rebuild TUN: $err")
             return false
         }
-        updateForegroundNotification("系统 VPN 运行中")
         return true
     }
 
+    internal fun refreshNotification(mode: String, paused: Boolean, nodeName: String) {
+        val title = formatNotificationTitle(mode, paused)
+        val body = formatNotificationBody(mode, paused, nodeName)
+        val key = "$title|$body|$paused"
+        if (key == lastNotifKey) return
+        lastNotifKey = key
+        updateForegroundNotification(title, body, paused)
+    }
+
     private fun attachTun(settings: ProxySettings): String? = synchronized(tunLock) {
+        val preferredStack = normalizeVpnStack(settings.tunStack)
+        val firstErr = attachTunWithStackLocked(settings, preferredStack)
+        if (firstErr == null || preferredStack == "gvisor") {
+            return firstErr
+        }
+        // Fallback to gvisor automatically when a device rejects system/mixed TUN stack in VPN mode.
+        Log.w(TAG, "TUN stack '$preferredStack' failed ($firstErr); falling back to gvisor")
+        return attachTunWithStackLocked(settings, "gvisor")
+    }
+
+    private fun attachTunWithStackLocked(settings: ProxySettings, stack: String): String? {
         teardownTunLocked()
 
         val plan = VpnAccessControl.buildPlan(settings, packageName)
@@ -184,12 +215,26 @@ class FhVpnService : VpnService() {
                 addRoute(NET_ANY_V4, 0)
                 addDnsServer(IPV4_DNS)
 
+                // On Android 13+, exclude LAN/private subnets natively so casting (DLNA/AirPlay),
+                // local NAS, and router admin panels bypass the VPN tunnel with zero latency.
+                // Never exclude 198.18.0.0/15 (Fake-IP & virtual DNS).
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                    LOCAL_BYPASS_CIDRS_V4.forEach { (addr, prefix) ->
+                        runCatching { excludeRoute(IpPrefix(InetAddress.getByName(addr), prefix)) }
+                    }
+                }
+
                 // Keep IPv6 tunnel bound so IP-CIDR6,::/0,REJECT prevents leaks when IPv6 is off,
                 // mirroring Root TUN behavior while never touching carrier IMS/VoLTE interfaces.
                 try {
                     addAddress(IPV6_ADDRESS, IPV6_PREFIX)
                     addRoute(NET_ANY_V6, 0)
                     addDnsServer(IPV6_DNS)
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        LOCAL_BYPASS_CIDRS_V6.forEach { (addr, prefix) ->
+                            runCatching { excludeRoute(IpPrefix(InetAddress.getByName(addr), prefix)) }
+                        }
+                    }
                     ipv6Added = true
                 } catch (e: Exception) {
                     Log.w(TAG, "IPv6 VPN address unsupported on this device: ${e.message}")
@@ -231,7 +276,6 @@ class FhVpnService : VpnService() {
                 append(",$IPV6_ADDRESS/$IPV6_PREFIX")
             }
         }
-        val stack = normalizeVpnStack(settings.tunStack)
         val started = runCatching {
             Vpncore.startTun(detachedFd, tunCallback, stack, addressCsv, NET_ANY_V4, mtu)
         }.getOrDefault(false)
@@ -240,7 +284,7 @@ class FhVpnService : VpnService() {
             return "Mihomo 无法接管 VPN 虚拟网卡"
         }
         tunInterface = null
-        null
+        return null
     }
 
     private fun teardownTunLocked() {
@@ -254,16 +298,18 @@ class FhVpnService : VpnService() {
             teardownTunLocked()
         }
         runCatching { Vpncore.stopCore() }
+        lastNotifKey = ""
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
+        QuickTileService.requestRefresh(this)
         if (notifyExternal) {
             onExternalStopListener?.invoke()
         }
     }
 
-    private fun ensureForegroundNotification(text: String) {
+    private fun ensureForegroundNotification(title: String, body: String, paused: Boolean) {
         ensureNotificationChannel()
-        val notif = buildNotification(text)
+        val notif = buildNotification(title, body, paused)
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(NOTIF_ID, notif, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
         } else {
@@ -271,10 +317,10 @@ class FhVpnService : VpnService() {
         }
     }
 
-    private fun updateForegroundNotification(text: String) {
+    private fun updateForegroundNotification(title: String, body: String, paused: Boolean) {
         val nm = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
         ensureNotificationChannel()
-        runCatching { nm.notify(NOTIF_ID, buildNotification(text)) }
+        runCatching { nm.notify(NOTIF_ID, buildNotification(title, body, paused)) }
     }
 
     private fun ensureNotificationChannel() {
@@ -293,13 +339,19 @@ class FhVpnService : VpnService() {
         nm.createNotificationChannel(ch)
     }
 
-    private fun buildNotification(text: String): Notification {
+    private fun buildNotification(title: String, body: String, paused: Boolean): Notification {
         val openPi = PendingIntent.getActivity(
             this,
             10,
             Intent(this, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             },
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        val pausePi = PendingIntent.getService(
+            this,
+            12,
+            Intent(this, FhVpnService::class.java).setAction(ACTION_TOGGLE_PAUSE),
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
         val stopPi = PendingIntent.getService(
@@ -310,13 +362,14 @@ class FhVpnService : VpnService() {
         )
         return Notification.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_tile)
-            .setContentTitle("FhClash")
-            .setContentText(text)
+            .setContentTitle(title)
+            .setContentText(body)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .setContentIntent(openPi)
-            .addAction(Notification.Action.Builder(null, "断开代理", stopPi).build())
+            .addAction(Notification.Action.Builder(null, if (paused) "恢复代理" else "暂停", pausePi).build())
+            .addAction(Notification.Action.Builder(null, "断开", stopPi).build())
             .build()
     }
 
@@ -349,6 +402,7 @@ class FhVpnService : VpnService() {
         private const val ACTION_START = "com.mihomo.tproxy.vpn.ACTION_START"
         private const val ACTION_STOP = "com.mihomo.tproxy.vpn.ACTION_STOP"
         private const val ACTION_USER_STOP = "com.mihomo.tproxy.vpn.ACTION_USER_STOP"
+        private const val ACTION_TOGGLE_PAUSE = "com.mihomo.tproxy.vpn.ACTION_TOGGLE_PAUSE"
 
         // Matches mihomo's fake-ip pool (198.18.0.1/16) and FlClash v0.9.5 defaults.
         private const val IPV4_ADDRESS = "198.18.0.1"
@@ -360,11 +414,52 @@ class FhVpnService : VpnService() {
         private const val NET_ANY_V4 = "0.0.0.0"
         private const val NET_ANY_V6 = "::"
 
+        internal val LOCAL_BYPASS_CIDRS_V4: List<Pair<String, Int>> = listOf(
+            "10.0.0.0" to 8,
+            "100.64.0.0" to 10,
+            "127.0.0.0" to 8,
+            "169.254.0.0" to 16,
+            "172.16.0.0" to 12,
+            "192.168.0.0" to 16,
+            "224.0.0.0" to 4,
+            "255.255.255.255" to 32
+        )
+
+        internal val LOCAL_BYPASS_CIDRS_V6: List<Pair<String, Int>> = listOf(
+            "fc00::" to 7,
+            "fe80::" to 10,
+            "ff00::" to 8
+        )
+
         private val activeInstance = AtomicReference<FhVpnService?>(null)
         private val pendingStartRequest = AtomicReference<StartRequest?>(null)
 
         @Volatile
         var onExternalStopListener: (() -> Unit)? = null
+
+        @Volatile
+        var onTogglePauseListener: (() -> Unit)? = null
+
+        internal fun formatNotificationTitle(mode: String, paused: Boolean): String {
+            if (paused) return "FhClash · 已暂停（直连）"
+            val label = when (mode.lowercase()) {
+                "global" -> "全局代理"
+                "direct" -> "全局直连"
+                else -> "规则模式"
+            }
+            return "FhClash · $label"
+        }
+
+        internal fun formatNotificationBody(mode: String, paused: Boolean, nodeName: String): String {
+            if (paused) return "已临时直连，点击“恢复代理”继续"
+            if (mode.equals("direct", ignoreCase = true)) return "当前全部流量直连"
+            val clean = nodeName.trim()
+            return if (clean.isNotBlank() && !clean.equals("DIRECT", ignoreCase = true)) {
+                "当前节点：$clean"
+            } else {
+                "系统 VPN 运行中"
+            }
+        }
 
         internal fun normalizeVpnStack(raw: String): String = when (raw.trim().lowercase()) {
             "gvisor", "mixed", "system" -> raw.trim().lowercase()
@@ -389,6 +484,10 @@ class FhVpnService : VpnService() {
                     InetSocketAddress(host, port)
                 }
             }.getOrNull()
+        }
+
+        fun updateRuntimeStatus(mode: String, paused: Boolean, nodeName: String) {
+            activeInstance.get()?.refreshNotification(mode, paused, nodeName)
         }
 
         fun startAndWait(

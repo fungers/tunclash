@@ -22,8 +22,10 @@ import com.mihomo.tproxy.core.RuntimeBackendResolver
 import com.mihomo.tproxy.core.WifiPolicy
 import com.mihomo.tproxy.core.RootShell
 import com.mihomo.tproxy.vpn.FhVpnService
+import com.mihomo.tproxy.vpn.VpnNetworkObserver
 import com.mihomo.tproxy.vpn.VpnPermissionCoordinator
 import com.mihomo.tproxy.vpn.VpnProxyRuntime
+import com.mihomo.tproxy.vpn.VpnStartGuard
 import com.mihomo.tproxy.model.ConnectionsUiState
 import com.mihomo.tproxy.model.CoreUiState
 import com.mihomo.tproxy.model.DiagnosticsUiState
@@ -151,6 +153,10 @@ class CoreRepository(
     private val _vpnConsentRequests = MutableSharedFlow<Intent>(extraBufferCapacity = 4)
     val vpnConsentRequests: SharedFlow<Intent> = _vpnConsentRequests.asSharedFlow()
 
+    /** Emits when a non-root user tries to enable VPN before importing any runnable subscription. */
+    private val _addProfileRequests = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val addProfileRequests: SharedFlow<Unit> = _addProfileRequests.asSharedFlow()
+
     @Volatile
     private var pendingVpnStartAction: (() -> Unit)? = null
 
@@ -257,6 +263,18 @@ class CoreRepository(
         FhVpnService.onExternalStopListener = {
             scope.launch { handleExternalVpnStop() }
         }
+        FhVpnService.onTogglePauseListener = {
+            scope.launch {
+                if (isVpnBackend && activeRuntime.status()) {
+                    if (settingsRepo.paused.value) resumeProxy() else pauseProxy()
+                }
+            }
+        }
+        VpnNetworkObserver.onPhysicalNetworkSwitched = { snapshot ->
+            scope.launch {
+                if (isVpnBackend) handleNetworkSwitch(snapshot)
+            }
+        }
         networkMonitor.start()
         scope.launch { bootstrap() }
     }
@@ -357,6 +375,37 @@ class CoreRepository(
             return
         }
         startProxy(onComplete = resume ?: {})
+    }
+
+    /**
+     * Checks whether VPN mode has a runnable subscription before requesting VPN consent or
+     * starting an empty tunnel. Never affects Root mode.
+     */
+    fun ensureVpnProfileReadyOrNotify(openPrompt: Boolean = true): Boolean {
+        if (!isVpnBackend) return true
+        return when (val check = VpnStartGuard.checkProfiles(settingsRepo.profiles.value, settingsRepo.activeId.value)) {
+            VpnStartGuard.CheckResult.Ready -> true
+            is VpnStartGuard.CheckResult.AutoSelectProfile -> {
+                val seq = synchronized(profileSwitchLock) { settingsRepo.previewProfile(check.profileId) }
+                settingsRepo.finishProfileSwitch(seq, success = true)
+                loadOfflineProxies(preserveDelays = false)
+                true
+            }
+            is VpnStartGuard.CheckResult.Blocked -> {
+                emitMessage(check.reason)
+                if (openPrompt && settingsRepo.profiles.value.isEmpty()) {
+                    _addProfileRequests.tryEmit(Unit)
+                }
+                false
+            }
+        }
+    }
+
+    private fun syncVpnNotification() {
+        if (!isVpnBackend || !_coreState.value.coreRunning) return
+        val st = _coreState.value
+        val leaf = resolveActiveLeafNode(_proxiesState.value.groups)
+        FhVpnService.updateRuntimeStatus(st.mode, st.paused, leaf)
     }
 
     private fun requestVpnConsentIfNeeded(onComplete: () -> Unit): Boolean {
@@ -606,6 +655,9 @@ class CoreRepository(
 
     private suspend fun handleNetworkSwitch(snapshot: com.mihomo.tproxy.core.NetworkSnapshot) = handoffMutex.withLock {
         if (isVpnBackend) {
+            // While VpnService is active, registerDefaultNetworkCallback reports the VPN network
+            // itself as generic "网络"; real physical Wi-Fi <-> 5G events come from VpnNetworkObserver.
+            if (snapshot.transportLabel == "网络") return@withLock
             processVpnNetworkSwitch(snapshot)
             return@withLock
         }
@@ -904,9 +956,16 @@ class CoreRepository(
         )
     }
 
+    private fun currentNetworkSnapshotForPolicy(): com.mihomo.tproxy.core.NetworkSnapshot? =
+        if (isVpnBackend) {
+            VpnNetworkObserver.currentPhysicalSnapshot() ?: networkMonitor.currentSnapshot()
+        } else {
+            networkMonitor.currentSnapshot()
+        }
+
     private fun desiredMode(): String {
         if (manualModeOverride) return settingsRepo.settings.value.mode
-        val override = networkMonitor.currentSnapshot()?.let(::enrichSnapshot)?.let(::policyOverride)
+        val override = currentNetworkSnapshotForPolicy()?.let(::enrichSnapshot)?.let(::policyOverride)
         return override ?: settingsRepo.settings.value.mode
     }
 
@@ -915,11 +974,14 @@ class CoreRepository(
         // null means no policy override (including an unreadable SSID): restore the
         // user's saved default rather than keeping the previous network's override.
         val mode = policyOverride(snapshot) ?: settingsRepo.settings.value.mode
-        if (api.setMode(mode)) _coreState.update { it.copy(mode = mode, paused = false) }
+        if (api.setMode(mode)) {
+            _coreState.update { it.copy(mode = mode, paused = false) }
+            syncVpnNotification()
+        }
     }
 
     private fun applyCurrentNetworkPolicy() {
-        networkMonitor.currentSnapshot()?.let(::enrichSnapshot)?.let(::applyNetworkPolicy)
+        currentNetworkSnapshotForPolicy()?.let(::enrichSnapshot)?.let(::applyNetworkPolicy)
     }
 
     /**
@@ -963,10 +1025,12 @@ class CoreRepository(
             }
             if (!vpn && r.out.contains("watcher start failed")) emitMessage("网络守护启动失败，请重启代理")
             var liveVersion: String? = null
-            for (i in 0 until 40) {
+            val pollCount = if (vpn) 60 else 40
+            val pollStepMs = if (vpn) 40L else 120L
+            for (i in 0 until pollCount) {
                 liveVersion = api.version()
                 if (liveVersion != null) break
-                delay(120)
+                delay(pollStepMs)
             }
             if (liveVersion == null) {
                 emitMessage("内核未响应，请查看日志")
@@ -1003,6 +1067,7 @@ class CoreRepository(
             if (isForeground) startStreams()
             refreshProxies()
             refreshConnections()
+            syncVpnNotification()
             return true
         }
         return true
@@ -1020,6 +1085,9 @@ class CoreRepository(
                         emitMessage("未获得 Root 权限，请先打开应用授权")
                         return@withLock
                     }
+                    if (rt.backend == RuntimeBackend.VPN && !ensureVpnProfileReadyOrNotify(openPrompt = true)) {
+                        return@withLock
+                    }
                     if (!ensureInstalled()) return@withLock
                     val running = rt.status()
                     if (!running) {
@@ -1035,6 +1103,7 @@ class CoreRepository(
                         }
                     }
                     refreshStatus(light = true)
+                    syncVpnNotification()
                 } finally {
                     _coreState.update { it.copy(busy = false) }
                     if (!deferredConsent) onComplete()
@@ -1056,6 +1125,7 @@ class CoreRepository(
                         rt.setPauseFlag(settingsRepo.settings.value.mode)
                     }
                     refreshStatus(light = true)
+                    syncVpnNotification()
                 } finally {
                     onComplete()
                 }
@@ -1116,6 +1186,9 @@ class CoreRepository(
                             emitMessage("未获得 Root 权限，请先打开应用授权")
                             return@withLock
                         }
+                        if (rt.backend == RuntimeBackend.VPN && !ensureVpnProfileReadyOrNotify(openPrompt = true)) {
+                            return@withLock
+                        }
                         if (!ensureInstalled()) return@withLock
                         if (requestVpnConsentIfNeeded(onComplete)) {
                             deferredConsent = true
@@ -1127,6 +1200,7 @@ class CoreRepository(
                             emitMessage(if (rt.backend == RuntimeBackend.VPN) "系统 VPN 代理已开启" else "代理已开启")
                         }
                         refreshStatus(light = true)
+                        syncVpnNotification()
                     } else {
                         stopCoreInternal("代理已关闭")
                     }
@@ -1168,11 +1242,15 @@ class CoreRepository(
                 try {
                     delay(300)
                     clearOutboundIpCache()
+                    if (rt.backend == RuntimeBackend.VPN && !ensureVpnProfileReadyOrNotify(openPrompt = true)) {
+                        return@withLock
+                    }
                     if (requestVpnConsentIfNeeded {}) {
                         return@withLock
                     }
                     if (startEngineLocked()) emitMessage("已重启") else emitMessage("重启失败")
                     refreshStatus()
+                    syncVpnNotification()
                 } finally {
                     _coreState.update { it.copy(busy = false) }
                 }
@@ -1207,6 +1285,7 @@ class CoreRepository(
                     api.closeAllConnections()
                 }
                 _coreState.update { it.copy(mode = mode, paused = false) }
+                syncVpnNotification()
                 lastIpNodeKey = ""
                 emitMessage(
                     when (mode) {
@@ -1332,6 +1411,191 @@ class CoreRepository(
             else "热重载失败，修改未保存；请重启内核后再试"
         )
         false
+    }
+
+    /**
+     * Root-only helper called after cloud sync updates local profiles, selections, or settings.
+     * Minimizes disruption: skips core reload when only UI/non-active data changed, replays
+     * selector node choices directly when only node selections changed, and performs a full
+     * validated hot-reload (with TUN health check, IPv6/tether/uplink sync, bootStart script
+     * sync, and node selection replay) only when active runtime config actually changed.
+     */
+    suspend fun applyCloudSyncInRootMode(
+        prevSettings: ProxySettings,
+        nextSettings: ProxySettings,
+        activeConfigChanged: Boolean,
+        selectionsChanged: Boolean
+    ) {
+        if (isVpnBackend) return
+        if (!_coreState.value.ready || !_coreState.value.rootOk) {
+            return
+        }
+        val rt = activeRuntime
+        if (prevSettings.bootStart != nextSettings.bootStart) {
+            rt.setBootStart(nextSettings.bootStart, nextSettings)
+        }
+        val activeId = settingsRepo.activeId.value
+        val running = _coreState.value.coreRunning || rt.status()
+        if (!running) {
+            if (activeConfigChanged || selectionsChanged) {
+                refreshOfflineProxies(preserveDelays = false)
+            }
+            return
+        }
+        if (activeId.isBlank()) {
+            stopCore()
+            refreshOfflineProxies(preserveDelays = false)
+            return
+        }
+        val runtimeSettingsChanged = prevSettings.mode != nextSettings.mode ||
+            prevSettings.rulePreset != nextSettings.rulePreset ||
+            prevSettings.dnsPreset != nextSettings.dnsPreset ||
+            prevSettings.customDns != nextSettings.customDns ||
+            prevSettings.ipv6 != nextSettings.ipv6 ||
+            prevSettings.tunStack != nextSettings.tunStack ||
+            prevSettings.mtu != nextSettings.mtu ||
+            prevSettings.logLevel != nextSettings.logLevel ||
+            prevSettings.adBlock != nextSettings.adBlock ||
+            prevSettings.adSources != nextSettings.adSources ||
+            prevSettings.adUpdateHours != nextSettings.adUpdateHours ||
+            prevSettings.customRulesTop != nextSettings.customRulesTop ||
+            prevSettings.customRulesBottom != nextSettings.customRulesBottom
+        val policyChanged = prevSettings.wifiPolicyEnabled != nextSettings.wifiPolicyEnabled ||
+            prevSettings.wifiPolicyMode != nextSettings.wifiPolicyMode ||
+            prevSettings.wifiBlacklist != nextSettings.wifiBlacklist ||
+            prevSettings.wifiWhitelist != nextSettings.wifiWhitelist ||
+            prevSettings.proxyOnNonWifi != nextSettings.proxyOnNonWifi ||
+            prevSettings.nonWifiMode != nextSettings.nonWifiMode
+
+        // Fast path: only node selections or Wi-Fi policy changed — zero core reload, zero disconnects.
+        if (!activeConfigChanged && !runtimeSettingsChanged) {
+            if (policyChanged) {
+                manualModeOverride = false
+                if (!settingsRepo.paused.value) applyCurrentNetworkPolicy()
+            }
+            if (selectionsChanged) {
+                applySavedSelectionsTo(api, activeId, nextSettings.mode)
+                clearOutboundIpCache()
+                refreshProxies()
+            }
+            return
+        }
+
+        engineMutex.withLock {
+            if (activeRuntime.backend != RuntimeBackend.ROOT) return@withLock
+            if (!rt.status()) {
+                probeConfigDigest = ""
+                loadOfflineProxies(preserveDelays = false)
+                return@withLock
+            }
+            if (policyChanged) manualModeOverride = false
+            val previousYaml = rt.readConfig()
+            val uplink = currentValidUplink()
+            val yaml = profileRepo.composeActive(nextSettings, ::resolveUids, uplinkInterface = uplink, vpnMode = false)
+            if (!writeValidated(yaml)) {
+                emitMessage("云端配置未通过校验，当前代理保持不变")
+                return@withLock
+            }
+            val tunChanged = prevSettings.tunStack != nextSettings.tunStack ||
+                prevSettings.mtu != nextSettings.mtu ||
+                prevSettings.ipv6 != nextSettings.ipv6
+            if (api.reloadConfig(rt.configPath())) {
+                delay(1200)
+                if (tunChanged && !rt.isTunHealthy()) {
+                    expectingStop = true
+                    try { rt.stop() } finally { expectingStop = false }
+                    delay(300)
+                    if (!startEngineLocked()) {
+                        emitMessage("云端配置已保存，但内核重启失败，请手动重启代理")
+                        return@withLock
+                    }
+                } else {
+                    if (prevSettings.ipv6 != nextSettings.ipv6) rt.syncIpv6Rules()
+                    rt.syncTetherBypass()
+                    bindPhysicalUplink()
+                    applySavedSelectionsTo(api, activeId, nextSettings.mode)
+                    api.closeAllConnections()
+                    api.flushDnsCache()
+                    clearOutboundIpCache()
+                    if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
+                }
+                refreshProxies()
+                return@withLock
+            }
+            if (previousYaml.isNotBlank() && previousConfigRestore(previousYaml) && api.reloadConfig(rt.configPath())) {
+                delay(1200)
+                rt.syncTetherBypass()
+                bindPhysicalUplink()
+            }
+            emitMessage("云端配置已拉取，但内核热重载未生效，请手动重启代理")
+        }
+    }
+
+    /**
+     * Non-root VPN-only helper called after cloud sync updates local profiles, selections, or settings.
+     * Root devices never enter this method and keep their existing code path completely untouched.
+     */
+    suspend fun applyCloudSyncInVpnMode(
+        prevSettings: ProxySettings,
+        nextSettings: ProxySettings
+    ) {
+        if (!isVpnBackend) return
+        if (!_coreState.value.ready) {
+            return
+        }
+        val activeId = settingsRepo.activeId.value
+        val running = _coreState.value.coreRunning || activeRuntime.status()
+        if (!running) {
+            refreshOfflineProxies(preserveDelays = false)
+            return
+        }
+        if (activeId.isBlank()) {
+            stopCore()
+            refreshOfflineProxies(preserveDelays = false)
+            return
+        }
+        engineMutex.withLock {
+            val rt = activeRuntime
+            if (rt.backend != RuntimeBackend.VPN) return@withLock
+            if (!rt.status()) {
+                probeConfigDigest = ""
+                loadOfflineProxies(preserveDelays = false)
+                return@withLock
+            }
+            val previousYaml = rt.readConfig()
+            val yaml = profileRepo.composeActive(nextSettings, ::resolveUids, uplinkInterface = "", vpnMode = true)
+            if (!writeValidated(yaml)) {
+                emitMessage("云端配置未通过 VPN 校验，当前连接保持不变")
+                return@withLock
+            }
+            val tunChanged = prevSettings.tunStack != nextSettings.tunStack ||
+                prevSettings.mtu != nextSettings.mtu ||
+                prevSettings.ipv6 != nextSettings.ipv6
+            if (api.reloadConfig(rt.configPath())) {
+                if (tunChanged && !rt.rebuildTun(nextSettings)) {
+                    expectingStop = true
+                    try { rt.stop() } finally { expectingStop = false }
+                    delay(200)
+                    if (!startEngineLocked()) {
+                        emitMessage("云端配置已保存，但 VPN 通道重建失败，请手动重新开启代理")
+                        return@withLock
+                    }
+                }
+                applySavedSelectionsTo(api, activeId, nextSettings.mode)
+                api.closeAllConnections()
+                api.flushDnsCache()
+                clearOutboundIpCache()
+                if (settingsRepo.paused.value) api.setMode("direct") else applyCurrentNetworkPolicy()
+                refreshProxies()
+                return@withLock
+            }
+            // Reload failed: restore previous running YAML so active VPN stays healthy.
+            if (previousYaml.isNotBlank()) {
+                previousConfigRestore(previousYaml)
+                api.reloadConfig(rt.configPath())
+            }
+            emitMessage("云端配置已拉取，但 VPN 热重载未生效，请手动重开代理")
+        }
     }
 
     fun setBootStart(enabled: Boolean) {
@@ -1616,6 +1880,7 @@ class CoreRepository(
         val parsed = parseControllerProxiesJson(j)
         if (selectionSeq.get() != startSelSeq || settingsRepo.profileRequest != startProfSeq) return null
         _proxiesState.value = parsed
+        syncVpnNotification()
         maybeCalibrateOutboundIp()
         return parsed
     }

@@ -173,6 +173,10 @@ fun SettingsScreen(
         if (update.appUpdateVersion.isNotBlank()) showAppUpdate = true
     }
 
+    LaunchedEffect(cloud.loggedIn) {
+        if (cloud.loggedIn) vm.checkCloudLatency()
+    }
+
     LaunchedEffect(s.wifiPolicyEnabled) {
         if (s.wifiPolicyEnabled && !ssidReadAttempted) {
             val direct = readCurrentSsid(ctx)
@@ -201,11 +205,13 @@ fun SettingsScreen(
         SectionHeader("云同步")
         CloudSyncSettingsCard(
             state = cloud,
+            isVpnMode = core.isVpnMode,
             onLoginClick = { showCloudLogin = true },
             onSyncNow = { vm.cloudSyncNow() },
             onUploadNow = { vm.cloudUploadNow() },
             onDownloadOverwrite = { vm.cloudDownloadNow(overwriteLocal = true) },
             onToggleAutoSync = { vm.setCloudAutoSync(it) },
+            onPingServer = { vm.checkCloudLatency(force = true) },
             onOpenWeb = { runCatching { uriHandler.openUri(cloud.serverUrl) } },
             onLogout = { vm.cloudLogout() }
         )
@@ -964,11 +970,19 @@ fun SettingsScreen(
 
         "stack" -> ChoiceDialog(
             "TUN 协议栈",
-            listOf(
-                "mixed" to "Mixed（推荐）",
-                "gvisor" to "gVisor（兼容性最好）",
-                "system" to "System（性能最好）"
-            ),
+            if (core.isVpnMode) {
+                listOf(
+                    "gvisor" to "gVisor（VPN 模式最稳推荐）",
+                    "mixed" to "Mixed（均衡，异常时自动回退 gVisor）",
+                    "system" to "System（部分机型 VPN 不兼容）"
+                )
+            } else {
+                listOf(
+                    "mixed" to "Mixed（推荐）",
+                    "gvisor" to "gVisor（兼容性最好）",
+                    "system" to "System（性能最好）"
+                )
+            },
             s.tunStack,
             { dialog = null }
         ) { vm.applySettings(s.copy(tunStack = it)) }
