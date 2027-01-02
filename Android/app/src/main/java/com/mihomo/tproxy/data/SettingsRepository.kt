@@ -164,7 +164,7 @@ class SettingsRepository(
         scope.launch { dataStore.edit { it[KEY_PAUSED] = paused } }
     }
 
-    // 列表可立即预览，只有确认生效的订阅才能成为下次启动和失败回退的目标。
+    // 列表可立即预览，只有确认生效的订阅才能成为下次启动和失败回退的目标�?
     fun previewProfile(id: String): Long = synchronized(writeLock) {
         profileRequest++
         _activeId.value = id
@@ -264,7 +264,7 @@ class SettingsRepository(
     fun savedSelections(profileId: String): Map<String, String> =
         if (profileId.isBlank()) emptyMap() else _selectedNodes.value[profileId].orEmpty()
 
-    // 请求超时时内核仍可能已完成切换，只接受本轮控制器返回的有效成员。
+    // 请求超时时内核仍可能已完成切换，只接受本轮控制器返回的有效成员�?
     internal fun rememberControllerSelection(profileId: String, group: GroupInfo?) {
         if (group == null || group.type != "Selector" || group.now !in group.nodes) return
         saveSelection(profileId, group.name, group.now)
@@ -449,7 +449,6 @@ class SettingsRepository(
                 nonWifiMode = j.optString("nonWifiMode", ""),
                 customRulesTop = j.optString("customRulesTop", ""),
                 customRulesBottom = j.optString("customRulesBottom", ""),
-                proxyBackend = j.optString("proxyBackend", "auto"),
                 secret = secret
             )
         }
@@ -492,7 +491,6 @@ class SettingsRepository(
             j.put("nonWifiMode", v.nonWifiMode)
             j.put("customRulesTop", v.customRulesTop)
             j.put("customRulesBottom", v.customRulesBottom)
-            j.put("proxyBackend", v.proxyBackend)
             return j.toString()
         }
 
