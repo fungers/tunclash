@@ -18,7 +18,10 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CloudDone
 import androidx.compose.material.icons.rounded.CloudDownload
+import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.CloudSync
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Edit
 import androidx.compose.material.icons.rounded.Refresh
@@ -61,6 +64,8 @@ fun SubsScreen(
     val profiles by vm.profiles.collectAsStateWithLifecycle()
     val activeId by vm.activeId.collectAsStateWithLifecycle()
     val busy by vm.busy.collectAsStateWithLifecycle()
+    val cloud by vm.cloudState.collectAsStateWithLifecycle()
+    var showCloudLogin by remember { mutableStateOf(false) }
     val cs = MaterialTheme.colorScheme
     val fl = LocalFlClashColors.current
 
@@ -80,11 +85,30 @@ fun SubsScreen(
             Column(Modifier.weight(1f)) {
                 Text("订阅", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface)
                 Text(
-                    "订阅链接 · 节点分享 · Clash 配置",
+                    if (cloud.loggedIn) "云同步：${cloud.username} · v${cloud.lastRevision}"
+                    else "订阅链接 · 节点分享 · Clash 配置",
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant
                 )
             }
+            FilledTonalIconButton(
+                onClick = {
+                    if (cloud.loggedIn) vm.cloudSyncNow() else showCloudLogin = true
+                },
+                enabled = !cloud.syncing
+            ) {
+                if (cloud.syncing) {
+                    ExpressiveLoadingIndicator(modifier = Modifier.size(18.dp), color = cs.onSecondaryContainer)
+                } else {
+                    Icon(
+                        imageVector = if (cloud.loggedIn) Icons.Rounded.CloudSync else Icons.Rounded.CloudOff,
+                        contentDescription = if (cloud.loggedIn) "同步云端配置" else "登录云同步",
+                        tint = if (cloud.loggedIn) cs.primary else cs.onSecondaryContainer,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+            Spacer(Modifier.width(8.dp))
             FilledTonalIconButton(onClick = { vm.updateAll() }, enabled = !busy) {
                 if (busy) {
                     ExpressiveLoadingIndicator(modifier = Modifier.size(18.dp), color = cs.onSecondaryContainer)
@@ -106,11 +130,28 @@ fun SubsScreen(
         ) {
             if (profiles.isEmpty()) {
                 item {
-                    EmptyStateCard(
-                        icon = Icons.Rounded.CloudDownload,
-                        title = "还没有订阅",
-                        subtitle = "点击右上角 + 导入订阅链接或粘贴节点"
-                    )
+                    Column(
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        EmptyStateCard(
+                            icon = Icons.Rounded.CloudDownload,
+                            title = "还没有订阅",
+                            subtitle = "点击右上角 + 导入订阅链接或粘贴节点，或登录云同步账号自动拉取"
+                        )
+                        FilledTonalButton(
+                            onClick = { if (cloud.loggedIn) vm.cloudSyncNow() else showCloudLogin = true },
+                            enabled = !cloud.syncing
+                        ) {
+                            Icon(
+                                if (cloud.loggedIn) Icons.Rounded.CloudSync else Icons.Rounded.CloudDone,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(8.dp))
+                            Text(if (cloud.loggedIn) "立即拉取云端配置" else "登录云同步账号")
+                        }
+                    }
                 }
             }
             items(profiles, key = { it.id }) { p ->
@@ -123,6 +164,19 @@ fun SubsScreen(
                 )
             }
         }
+    }
+
+    if (showCloudLogin) {
+        CloudLoginDialog(
+            initialServerUrl = cloud.serverUrl,
+            syncing = cloud.syncing,
+            onDismiss = { showCloudLogin = false },
+            onSubmit = { url, user, pass ->
+                vm.cloudLogin(url, user, pass) { ok, _ ->
+                    if (ok) showCloudLogin = false
+                }
+            }
+        )
     }
 }
 

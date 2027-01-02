@@ -2,6 +2,7 @@ package com.mihomo.tproxy
 
 import android.app.Application
 import android.content.Context
+import com.mihomo.tproxy.data.CloudSyncRepository
 import com.mihomo.tproxy.data.CoreRepository
 import com.mihomo.tproxy.data.ProfileRepository
 import com.mihomo.tproxy.data.SettingsRepository
@@ -11,6 +12,7 @@ class AppContainer(app: Application) {
     val settingsRepo: SettingsRepository = SettingsRepository(app)
     val profileRepo: ProfileRepository = ProfileRepository(settingsRepo)
     val coreRepo: CoreRepository = CoreRepository(app, settingsRepo, profileRepo)
+    val cloudSyncRepo: CloudSyncRepository = CloudSyncRepository(settingsRepo, coreRepo)
 }
 
 class TunClashApplication : Application() {

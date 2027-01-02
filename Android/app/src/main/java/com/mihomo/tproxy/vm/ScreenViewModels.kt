@@ -6,10 +6,12 @@ import androidx.lifecycle.viewModelScope
 import com.mihomo.tproxy.AppContainer
 import com.mihomo.tproxy.core.AutomationGate
 import com.mihomo.tproxy.core.NetworkRecovery
+import com.mihomo.tproxy.data.CloudSyncRepository
 import com.mihomo.tproxy.data.CoreRepository
 import com.mihomo.tproxy.data.ProfileRepository
 import com.mihomo.tproxy.data.SettingsRepository
 import com.mihomo.tproxy.model.ActiveConnection
+import com.mihomo.tproxy.model.CloudSyncUiState
 import com.mihomo.tproxy.model.ConnectionsFilterUiState
 import com.mihomo.tproxy.model.ConnectionsUiState
 import com.mihomo.tproxy.model.CoreUiState
@@ -36,7 +38,8 @@ import kotlinx.coroutines.launch
 
 class HomeViewModel(
     private val coreRepo: CoreRepository,
-    private val settingsRepo: SettingsRepository
+    private val settingsRepo: SettingsRepository,
+    private val cloudSyncRepo: CloudSyncRepository
 ) : ViewModel() {
     val coreState: StateFlow<CoreUiState> = coreRepo.coreState
     val proxiesState: StateFlow<ProxiesUiState> = coreRepo.proxiesState
@@ -47,9 +50,13 @@ class HomeViewModel(
     val profiles: StateFlow<List<Profile>> = settingsRepo.profiles
     val activeId: StateFlow<String> = settingsRepo.activeId
     val settings: StateFlow<ProxySettings> = settingsRepo.settings
+    val cloudState: StateFlow<CloudSyncUiState> = cloudSyncRepo.uiState
     val messages: SharedFlow<String> = coreRepo.messages
 
-    fun setForeground(active: Boolean) = coreRepo.setForeground(active)
+    fun setForeground(active: Boolean) {
+        coreRepo.setForeground(active)
+        if (active) cloudSyncRepo.onAppForeground()
+    }
     fun toggleProxy() = coreRepo.toggleProxy()
     fun setMode(mode: String) = coreRepo.setMode(mode)
     fun speedTestAll() = coreRepo.speedTestAll()
@@ -81,10 +88,20 @@ class NodesViewModel(private val coreRepo: CoreRepository) : ViewModel() {
 class SubsViewModel(
     private val coreRepo: CoreRepository,
     private val profileRepo: ProfileRepository,
-    private val settingsRepo: SettingsRepository
+    private val settingsRepo: SettingsRepository,
+    private val cloudSyncRepo: CloudSyncRepository
 ) : ViewModel() {
     val profiles: StateFlow<List<Profile>> = settingsRepo.profiles
     val activeId: StateFlow<String> = settingsRepo.activeId
+    val cloudState: StateFlow<CloudSyncUiState> = cloudSyncRepo.uiState
+
+    fun cloudLogin(serverUrl: String, username: String, password: String, onResult: (Boolean, String) -> Unit) =
+        cloudSyncRepo.login(serverUrl, username, password, onResult)
+    fun cloudSyncNow() = cloudSyncRepo.syncNow()
+    fun cloudUploadNow() = cloudSyncRepo.uploadNow()
+    fun cloudDownloadNow(overwriteLocal: Boolean = false) = cloudSyncRepo.downloadNow(overwriteLocal)
+    fun cloudLogout() = cloudSyncRepo.logout()
+    fun setCloudAutoSync(enabled: Boolean) = cloudSyncRepo.setAutoSync(enabled)
 
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
@@ -228,14 +245,24 @@ class SubsViewModel(
 class SettingsViewModel(
     private val coreRepo: CoreRepository,
     private val profileRepo: ProfileRepository,
-    private val settingsRepo: SettingsRepository
+    private val settingsRepo: SettingsRepository,
+    private val cloudSyncRepo: CloudSyncRepository
 ) : ViewModel() {
     val settings: StateFlow<ProxySettings> = settingsRepo.settings
     val coreState: StateFlow<CoreUiState> = coreRepo.coreState
     val connectionsState: StateFlow<ConnectionsUiState> = coreRepo.connectionsState
     val updateState: StateFlow<UpdateUiState> = coreRepo.updateState
     val diagnosticsState: StateFlow<DiagnosticsUiState> = coreRepo.diagnosticsState
+    val cloudState: StateFlow<CloudSyncUiState> = cloudSyncRepo.uiState
     val bundledCoreVersion: String get() = coreRepo.bundledCoreVersion
+
+    fun cloudLogin(serverUrl: String, username: String, password: String, onResult: (Boolean, String) -> Unit) =
+        cloudSyncRepo.login(serverUrl, username, password, onResult)
+    fun cloudLogout() = cloudSyncRepo.logout()
+    fun cloudSyncNow() = cloudSyncRepo.syncNow()
+    fun cloudUploadNow() = cloudSyncRepo.uploadNow()
+    fun cloudDownloadNow(overwriteLocal: Boolean = false) = cloudSyncRepo.downloadNow(overwriteLocal)
+    fun setCloudAutoSync(enabled: Boolean) = cloudSyncRepo.setAutoSync(enabled)
 
     fun setMode(mode: String) = coreRepo.setMode(mode)
 
@@ -640,10 +667,10 @@ class RulesViewModel(private val coreRepo: CoreRepository) : ViewModel() {
 class AppViewModelFactory(private val container: AppContainer) : ViewModelProvider.Factory {
     @Suppress("UNCHECKED_CAST")
     override fun <T : ViewModel> create(modelClass: Class<T>): T = when (modelClass) {
-        HomeViewModel::class.java -> HomeViewModel(container.coreRepo, container.settingsRepo) as T
+        HomeViewModel::class.java -> HomeViewModel(container.coreRepo, container.settingsRepo, container.cloudSyncRepo) as T
         NodesViewModel::class.java -> NodesViewModel(container.coreRepo) as T
-        SubsViewModel::class.java -> SubsViewModel(container.coreRepo, container.profileRepo, container.settingsRepo) as T
-        SettingsViewModel::class.java -> SettingsViewModel(container.coreRepo, container.profileRepo, container.settingsRepo) as T
+        SubsViewModel::class.java -> SubsViewModel(container.coreRepo, container.profileRepo, container.settingsRepo, container.cloudSyncRepo) as T
+        SettingsViewModel::class.java -> SettingsViewModel(container.coreRepo, container.profileRepo, container.settingsRepo, container.cloudSyncRepo) as T
         LogsViewModel::class.java -> LogsViewModel(container.coreRepo) as T
         TestViewModel::class.java -> TestViewModel(container.coreRepo) as T
         ConnectionsViewModel::class.java -> ConnectionsViewModel(container.coreRepo, container.settingsRepo) as T

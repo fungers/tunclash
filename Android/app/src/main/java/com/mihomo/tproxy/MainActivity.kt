@@ -229,6 +229,7 @@ fun AppRoot(
     val coreState by homeVm.coreState.collectAsStateWithLifecycle()
     val settings by homeVm.settings.collectAsStateWithLifecycle()
     val profiles by homeVm.profiles.collectAsStateWithLifecycle()
+    val cloudState by homeVm.cloudState.collectAsStateWithLifecycle()
 
     val systemDark = isSystemInDarkTheme()
     val dark = when (settings.themeMode) {
@@ -307,8 +308,8 @@ fun AppRoot(
             }
         }
 
-        LaunchedEffect(coreState.ready, profiles.size) {
-            if (coreState.ready && coreState.rootOk && !firstRunHandled && profiles.isEmpty()) {
+        LaunchedEffect(coreState.ready, profiles.size, cloudState.loggedIn, cloudState.syncing) {
+            if (coreState.ready && coreState.rootOk && !firstRunHandled && profiles.isEmpty() && !cloudState.loggedIn && !cloudState.syncing) {
                 firstRunHandled = true
                 showAdd = true
             }

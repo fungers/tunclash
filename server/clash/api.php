@@ -1,0 +1,464 @@
+<?php
+declare(strict_types=1);
+
+/**
+ * FhClash Cloud Sync REST API (diwx.cn/clash/api/*)
+ */
+
+header('Content-Type: application/json; charset=utf-8');
+header('Cache-Control: no-store, no-cache, must-revalidate');
+header('X-Content-Type-Options: nosniff');
+header('Access-Control-Allow-Origin: *');
+header('Access-Control-Allow-Headers: Content-Type, Authorization, X-Auth-Token');
+header('Access-Control-Allow-Methods: GET, POST, PATCH, DELETE, OPTIONS');
+
+if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'OPTIONS') {
+    http_response_code(204);
+    exit;
+}
+
+require_once __DIR__ . '/lib/db.php';
+require_once __DIR__ . '/lib/auth.php';
+require_once __DIR__ . '/lib/sync.php';
+
+function clash_json_ok($data = null, int $status = 200): void {
+    http_response_code($status);
+    echo json_encode([
+        'ok' => true,
+        'data' => $data,
+    ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+function clash_json_error(int $status, string $message, array $extra = []): void {
+    http_response_code($status);
+    echo json_encode(array_merge([
+        'ok' => false,
+        'error' => $message,
+    ], $extra), JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    exit;
+}
+
+function clash_read_json_body(): array {
+    $raw = file_get_contents('php://input');
+    if ($raw === false || trim($raw) === '') {
+        return [];
+    }
+    if (strlen($raw) > 8 * 1024 * 1024) {
+        clash_json_error(413, '请求体过大（上限 8MB）');
+    }
+    $data = json_decode($raw, true);
+    if (!is_array($data)) {
+        clash_json_error(400, '请求体不是有效的 JSON');
+    }
+    return $data;
+}
+
+function clash_resolve_route(): string {
+    if (isset($_GET['r']) && is_string($_GET['r']) && trim($_GET['r']) !== '') {
+        return '/' . trim($_GET['r'], '/');
+    }
+    if (!empty($_SERVER['PATH_INFO'])) {
+        return '/' . trim((string) $_SERVER['PATH_INFO'], '/');
+    }
+    $uriPath = (string) parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
+    if (preg_match('#/clash/api(?:\.php)?(.*)$#', $uriPath, $m)) {
+        return '/' . trim($m[1], '/');
+    }
+    return '/';
+}
+
+try {
+    $method = strtoupper((string) ($_SERVER['REQUEST_METHOD'] ?? 'GET'));
+    $route = clash_resolve_route();
+    $pdo = clash_db();
+
+    // ---------- Public routes ----------
+    if ($method === 'GET' && ($route === '/health' || $route === '/')) {
+        clash_json_ok([
+            'service' => 'FhClash Cloud Sync',
+            'version' => CLASH_SYNC_VERSION,
+            'serverTime' => clash_now_ms(),
+            'registrationEnabled' => false,
+        ]);
+    }
+
+    if ($method === 'POST' && $route === '/auth/login') {
+        $body = clash_read_json_body();
+        $username = trim((string) ($body['username'] ?? ''));
+        $password = (string) ($body['password'] ?? '');
+        $deviceId = (string) ($body['deviceId'] ?? '');
+        $deviceName = (string) ($body['deviceName'] ?? '');
+        $platform = (string) ($body['platform'] ?? 'android');
+
+        if ($username === '' || $password === '') {
+            clash_json_error(400, '请输入用户名和密码');
+        }
+        if (!clash_check_rate_limit($pdo, $username)) {
+            clash_json_error(429, '尝试次数过多，请 15 分钟后再试');
+        }
+
+        $stmt = $pdo->prepare('SELECT id, username, password_hash, role, enabled FROM users WHERE username = :u LIMIT 1');
+        $stmt->execute([':u' => $username]);
+        $user = $stmt->fetch();
+
+        if (!$user || !password_verify($password, (string) $user['password_hash'])) {
+            clash_record_login_failure($pdo, $username);
+            clash_json_error(401, '用户名或密码错误');
+        }
+        if ((int) $user['enabled'] !== 1) {
+            clash_json_error(403, '该账号已被管理员禁用');
+        }
+
+        clash_clear_login_failures($pdo, $username);
+        clash_ensure_sync_row($pdo, (int) $user['id']);
+        $session = clash_create_session($pdo, (int) $user['id'], $deviceId, $deviceName, $platform);
+
+        clash_json_ok([
+            'token' => $session['token'],
+            'expiresAt' => $session['expiresAt'],
+            'deviceId' => $session['deviceId'],
+            'deviceName' => $session['deviceName'],
+            'user' => [
+                'id' => (int) $user['id'],
+                'username' => (string) $user['username'],
+                'role' => (string) $user['role'],
+            ],
+        ]);
+    }
+
+    // ---------- Authenticated routes ----------
+    if ($method === 'POST' && $route === '/auth/logout') {
+        $auth = clash_require_auth($pdo);
+        $pdo->prepare('DELETE FROM sessions WHERE id = :sid')->execute([':sid' => $auth['sessionId']]);
+        clash_json_ok(['loggedOut' => true]);
+    }
+
+    if ($method === 'GET' && $route === '/auth/me') {
+        $auth = clash_require_auth($pdo);
+        clash_json_ok([
+            'user' => [
+                'id' => $auth['userId'],
+                'username' => $auth['username'],
+                'role' => $auth['role'],
+            ],
+            'deviceId' => $auth['deviceId'],
+            'deviceName' => $auth['deviceName'],
+            'platform' => $auth['platform'],
+        ]);
+    }
+
+    if ($method === 'POST' && $route === '/auth/password') {
+        $auth = clash_require_auth($pdo);
+        $body = clash_read_json_body();
+        $oldPassword = (string) ($body['oldPassword'] ?? '');
+        $newPassword = clash_validate_password((string) ($body['newPassword'] ?? ''));
+        $revokeOthers = !empty($body['revokeOtherSessions']);
+
+        $stmt = $pdo->prepare('SELECT password_hash FROM users WHERE id = :uid');
+        $stmt->execute([':uid' => $auth['userId']]);
+        $row = $stmt->fetch();
+        if (!$row || !password_verify($oldPassword, (string) $row['password_hash'])) {
+            clash_json_error(400, '当前密码不正确');
+        }
+
+        $newHash = password_hash($newPassword, PASSWORD_DEFAULT);
+        $pdo->prepare('UPDATE users SET password_hash = :ph, updated_at = :t WHERE id = :uid')
+            ->execute([':ph' => $newHash, ':t' => clash_now_ms(), ':uid' => $auth['userId']]);
+
+        if ($revokeOthers) {
+            $pdo->prepare('DELETE FROM sessions WHERE user_id = :uid AND id != :sid')
+                ->execute([':uid' => $auth['userId'], ':sid' => $auth['sessionId']]);
+        }
+        clash_json_ok(['changed' => true]);
+    }
+
+    if ($method === 'GET' && $route === '/auth/sessions') {
+        $auth = clash_require_auth($pdo);
+        $stmt = $pdo->prepare(<<<'SQL'
+SELECT id, device_id, device_name, platform, last_ip, last_seen_at, created_at
+FROM sessions
+WHERE user_id = :uid AND expires_at >= :now
+ORDER BY last_seen_at DESC
+SQL);
+        $stmt->execute([':uid' => $auth['userId'], ':now' => clash_now_ms()]);
+        $rows = $stmt->fetchAll();
+        $items = [];
+        foreach ($rows as $r) {
+            $items[] = [
+                'id' => (int) $r['id'],
+                'deviceId' => (string) $r['device_id'],
+                'deviceName' => (string) $r['device_name'],
+                'platform' => (string) $r['platform'],
+                'lastIp' => (string) $r['last_ip'],
+                'lastSeenAt' => (int) $r['last_seen_at'],
+                'createdAt' => (int) $r['created_at'],
+                'isCurrent' => ((int) $r['id'] === $auth['sessionId']),
+            ];
+        }
+        clash_json_ok(['sessions' => $items]);
+    }
+
+    if ($method === 'DELETE' && preg_match('#^/auth/sessions/(\d+)$#', $route, $m)) {
+        $auth = clash_require_auth($pdo);
+        $sid = (int) $m[1];
+        $pdo->prepare('DELETE FROM sessions WHERE id = :sid AND user_id = :uid')
+            ->execute([':sid' => $sid, ':uid' => $auth['userId']]);
+        clash_json_ok(['revoked' => true]);
+    }
+
+    // ---------- Sync routes ----------
+    if ($method === 'GET' && $route === '/sync/meta') {
+        $auth = clash_require_auth($pdo);
+        clash_ensure_sync_row($pdo, $auth['userId']);
+        $stmt = $pdo->prepare('SELECT revision, updated_at, updated_by_device, profiles_json FROM sync_states WHERE user_id = :uid');
+        $stmt->execute([':uid' => $auth['userId']]);
+        $row = $stmt->fetch();
+        $profiles = json_decode((string) ($row['profiles_json'] ?? '[]'), true);
+        clash_json_ok([
+            'revision' => (int) ($row['revision'] ?? 0),
+            'updatedAt' => (int) ($row['updated_at'] ?? 0),
+            'updatedByDevice' => (string) ($row['updated_by_device'] ?? ''),
+            'profileCount' => is_array($profiles) ? count($profiles) : 0,
+            'serverTime' => clash_now_ms(),
+        ]);
+    }
+
+    if ($method === 'GET' && $route === '/sync/pull') {
+        $auth = clash_require_auth($pdo);
+        $snapshot = clash_read_sync_snapshot($pdo, $auth['userId']);
+        clash_json_ok($snapshot);
+    }
+
+    if ($method === 'POST' && $route === '/sync/push') {
+        $auth = clash_require_auth($pdo);
+        $body = clash_read_json_body();
+        $baseRevision = isset($body['baseRevision']) ? (int) $body['baseRevision'] : -1;
+        $force = !empty($body['force']);
+
+        $profiles = clash_sanitize_profiles($body['profiles'] ?? []);
+        $deletedProfiles = clash_sanitize_deleted_profiles($body['deletedProfiles'] ?? []);
+        $activeId = substr(trim((string) ($body['activeId'] ?? '')), 0, 64);
+        $activeUpdatedAt = max(0, (int) ($body['activeUpdatedAt'] ?? 0));
+        $selectedNodes = clash_sanitize_selected_nodes($body['selectedNodes'] ?? []);
+        $selectionsUpdatedAt = max(0, (int) ($body['selectionsUpdatedAt'] ?? 0));
+        $settings = clash_sanitize_settings($body['settings'] ?? []);
+        $settingsUpdatedAt = max(0, (int) ($body['settingsUpdatedAt'] ?? 0));
+
+        // Keep activeId consistent with profiles
+        if ($activeId !== '') {
+            $exists = false;
+            foreach ($profiles as $p) {
+                if ($p['id'] === $activeId) {
+                    $exists = true;
+                    break;
+                }
+            }
+            if (!$exists) {
+                $activeId = count($profiles) > 0 ? $profiles[0]['id'] : '';
+            }
+        }
+
+        $now = clash_now_ms();
+        $pdo->exec('BEGIN IMMEDIATE');
+        try {
+            clash_ensure_sync_row($pdo, $auth['userId']);
+            $stmt = $pdo->prepare('SELECT revision FROM sync_states WHERE user_id = :uid LIMIT 1');
+            $stmt->execute([':uid' => $auth['userId']]);
+            $currentRev = (int) $stmt->fetchColumn();
+
+            if (!$force && $baseRevision >= 0 && $currentRev > $baseRevision) {
+                $pdo->exec('ROLLBACK');
+                $latest = clash_read_sync_snapshot($pdo, $auth['userId']);
+                clash_json_error(409, '云端配置已有更新版本，请先合并同步', [
+                    'code' => 'REVISION_CONFLICT',
+                    'serverSnapshot' => $latest,
+                ]);
+            }
+
+            $nextRev = $currentRev + 1;
+            $upd = $pdo->prepare(<<<'SQL'
+UPDATE sync_states
+SET revision = :rev,
+    updated_at = :now,
+    updated_by_device = :dev,
+    profiles_json = :profiles,
+    deleted_profiles_json = :deleted,
+    active_id = :active_id,
+    active_updated_at = :active_at,
+    selected_nodes_json = :selected,
+    selections_updated_at = :sel_at,
+    settings_json = :settings,
+    settings_updated_at = :set_at
+WHERE user_id = :uid
+SQL);
+            $upd->execute([
+                ':rev' => $nextRev,
+                ':now' => $now,
+                ':dev' => $auth['deviceName'],
+                ':profiles' => json_encode($profiles, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                ':deleted' => json_encode((object) $deletedProfiles, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                ':active_id' => $activeId,
+                ':active_at' => $activeUpdatedAt > 0 ? $activeUpdatedAt : $now,
+                ':selected' => json_encode((object) $selectedNodes, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                ':sel_at' => $selectionsUpdatedAt > 0 ? $selectionsUpdatedAt : $now,
+                ':settings' => json_encode((object) $settings, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
+                ':set_at' => $settingsUpdatedAt > 0 ? $settingsUpdatedAt : $now,
+                ':uid' => $auth['userId'],
+            ]);
+            $pdo->exec('COMMIT');
+
+            clash_json_ok([
+                'revision' => $nextRev,
+                'updatedAt' => $now,
+                'updatedByDevice' => $auth['deviceName'],
+                'profileCount' => count($profiles),
+            ]);
+        } catch (Throwable $e) {
+            if ($pdo->inTransaction()) {
+                $pdo->exec('ROLLBACK');
+            }
+            throw $e;
+        }
+    }
+
+    if ($method === 'POST' && $route === '/web/fetch-sub') {
+        clash_require_auth($pdo);
+        $body = clash_read_json_body();
+        $url = trim((string) ($body['url'] ?? ''));
+        if ($url === '') {
+            clash_json_error(400, '请输入订阅链接');
+        }
+        $fetched = clash_fetch_subscription_url($url);
+        clash_json_ok($fetched);
+    }
+
+    // ---------- Admin routes ----------
+    if ($method === 'GET' && $route === '/admin/users') {
+        clash_require_auth($pdo, true);
+        $now = clash_now_ms();
+        $stmt = $pdo->prepare(<<<'SQL'
+SELECT u.id, u.username, u.role, u.enabled, u.created_at, u.updated_at,
+       COALESCE(s.revision, 0) AS revision,
+       COALESCE(s.updated_at, 0) AS sync_updated_at,
+       COALESCE(s.profiles_json, '[]') AS profiles_json,
+       (SELECT COUNT(*) FROM sessions sess WHERE sess.user_id = u.id AND sess.expires_at >= :now) AS active_sessions
+FROM users u
+LEFT JOIN sync_states s ON s.user_id = u.id
+ORDER BY u.id ASC
+SQL);
+        $stmt->execute([':now' => $now]);
+        $rows = $stmt->fetchAll();
+        $users = [];
+        foreach ($rows as $r) {
+            $plist = json_decode((string) $r['profiles_json'], true);
+            $users[] = [
+                'id' => (int) $r['id'],
+                'username' => (string) $r['username'],
+                'role' => (string) $r['role'],
+                'enabled' => ((int) $r['enabled'] === 1),
+                'createdAt' => (int) $r['created_at'],
+                'updatedAt' => (int) $r['updated_at'],
+                'revision' => (int) $r['revision'],
+                'syncUpdatedAt' => (int) $r['sync_updated_at'],
+                'profileCount' => is_array($plist) ? count($plist) : 0,
+                'activeSessions' => (int) $r['active_sessions'],
+            ];
+        }
+        clash_json_ok(['users' => $users]);
+    }
+
+    if ($method === 'POST' && $route === '/admin/users') {
+        clash_require_auth($pdo, true);
+        $body = clash_read_json_body();
+        $username = clash_validate_username((string) ($body['username'] ?? ''));
+        $password = clash_validate_password((string) ($body['password'] ?? ''));
+        $role = (($body['role'] ?? 'user') === 'admin') ? 'admin' : 'user';
+        $now = clash_now_ms();
+
+        $exists = $pdo->prepare('SELECT id FROM users WHERE username = :u LIMIT 1');
+        $exists->execute([':u' => $username]);
+        if ($exists->fetch()) {
+            clash_json_error(409, '该用户名已存在');
+        }
+
+        $hash = password_hash($password, PASSWORD_DEFAULT);
+        $stmt = $pdo->prepare(<<<'SQL'
+INSERT INTO users (username, password_hash, role, enabled, created_at, updated_at)
+VALUES (:u, :ph, :role, 1, :c, :m)
+SQL);
+        $stmt->execute([
+            ':u' => $username,
+            ':ph' => $hash,
+            ':role' => $role,
+            ':c' => $now,
+            ':m' => $now,
+        ]);
+        $uid = (int) $pdo->lastInsertId();
+        clash_ensure_sync_row($pdo, $uid);
+
+        clash_json_ok([
+            'id' => $uid,
+            'username' => $username,
+            'role' => $role,
+            'enabled' => true,
+        ], 201);
+    }
+
+    if ($method === 'PATCH' && preg_match('#^/admin/users/(\d+)$#', $route, $m)) {
+        $auth = clash_require_auth($pdo, true);
+        $targetId = (int) $m[1];
+        $body = clash_read_json_body();
+
+        $stmt = $pdo->prepare('SELECT id, username, role, enabled FROM users WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $targetId]);
+        $target = $stmt->fetch();
+        if (!$target) {
+            clash_json_error(404, '用户不存在');
+        }
+
+        $newRole = isset($body['role'])
+            ? (($body['role'] === 'admin') ? 'admin' : 'user')
+            : (string) $target['role'];
+        $newEnabled = array_key_exists('enabled', $body)
+            ? (!empty($body['enabled']) ? 1 : 0)
+            : (int) $target['enabled'];
+
+        if ($targetId === $auth['userId'] && ($newEnabled === 0 || $newRole !== 'admin')) {
+            clash_json_error(400, '不能禁用自己或取消自己的管理员权限');
+        }
+
+        $now = clash_now_ms();
+        if (isset($body['password']) && (string) $body['password'] !== '') {
+            $pwd = clash_validate_password((string) $body['password']);
+            $hash = password_hash($pwd, PASSWORD_DEFAULT);
+            $pdo->prepare('UPDATE users SET password_hash = :ph, role = :r, enabled = :e, updated_at = :t WHERE id = :id')
+                ->execute([':ph' => $hash, ':r' => $newRole, ':e' => $newEnabled, ':t' => $now, ':id' => $targetId]);
+            // Revoke existing sessions on password reset
+            $pdo->prepare('DELETE FROM sessions WHERE user_id = :id')->execute([':id' => $targetId]);
+        } else {
+            $pdo->prepare('UPDATE users SET role = :r, enabled = :e, updated_at = :t WHERE id = :id')
+                ->execute([':r' => $newRole, ':e' => $newEnabled, ':t' => $now, ':id' => $targetId]);
+            if ($newEnabled === 0) {
+                $pdo->prepare('DELETE FROM sessions WHERE user_id = :id')->execute([':id' => $targetId]);
+            }
+        }
+
+        clash_json_ok(['updated' => true]);
+    }
+
+    if ($method === 'DELETE' && preg_match('#^/admin/users/(\d+)$#', $route, $m)) {
+        $auth = clash_require_auth($pdo, true);
+        $targetId = (int) $m[1];
+        if ($targetId === $auth['userId']) {
+            clash_json_error(400, '不能删除当前登录的管理员账号');
+        }
+        $pdo->prepare('DELETE FROM users WHERE id = :id')->execute([':id' => $targetId]);
+        clash_json_ok(['deleted' => true]);
+    }
+
+    clash_json_error(404, '接口不存在: ' . $method . ' ' . $route);
+} catch (Throwable $e) {
+    error_log('[FhClashSync] ' . $e->getMessage());
+    clash_json_error(500, '服务器内部错误: ' . $e->getMessage());
+}

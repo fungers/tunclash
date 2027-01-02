@@ -104,8 +104,10 @@ fun SettingsScreen(
     val core by vm.coreState.collectAsStateWithLifecycle()
     val conns by vm.connectionsState.collectAsStateWithLifecycle()
     val update by vm.updateState.collectAsStateWithLifecycle()
+    val cloud by vm.cloudState.collectAsStateWithLifecycle()
 
     var dialog by remember { mutableStateOf<String?>(null) }
+    var showCloudLogin by remember { mutableStateOf(false) }
     var showAppUpdate by remember { mutableStateOf(false) }
     var showIpv6Warning by remember { mutableStateOf(false) }
     var showTlsWarning by remember { mutableStateOf(false) }
@@ -186,7 +188,19 @@ fun SettingsScreen(
     ) {
         Spacer(Modifier.height(12.dp))
         Text("设置", style = MaterialTheme.typography.headlineMedium, color = cs.onSurface)
-        Text("外观 · 分流 · 网络 · 内核", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+        Text("云同步 · 外观 · 分流 · 网络 · 内核", style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+
+        SectionHeader("云同步")
+        CloudSyncSettingsCard(
+            state = cloud,
+            onLoginClick = { showCloudLogin = true },
+            onSyncNow = { vm.cloudSyncNow() },
+            onUploadNow = { vm.cloudUploadNow() },
+            onDownloadOverwrite = { vm.cloudDownloadNow(overwriteLocal = true) },
+            onToggleAutoSync = { vm.setCloudAutoSync(it) },
+            onOpenWeb = { runCatching { uriHandler.openUri(cloud.serverUrl) } },
+            onLogout = { vm.cloudLogout() }
+        )
 
         SectionHeader("外观")
         ExpressiveListGroup {
@@ -876,6 +890,19 @@ fun SettingsScreen(
             s.logLevel,
             { dialog = null }
         ) { vm.applySettings(s.copy(logLevel = it)) }
+    }
+
+    if (showCloudLogin) {
+        CloudLoginDialog(
+            initialServerUrl = cloud.serverUrl,
+            syncing = cloud.syncing,
+            onDismiss = { showCloudLogin = false },
+            onSubmit = { url, user, pass ->
+                vm.cloudLogin(url, user, pass) { ok, _ ->
+                    if (ok) showCloudLogin = false
+                }
+            }
+        )
     }
 }
 

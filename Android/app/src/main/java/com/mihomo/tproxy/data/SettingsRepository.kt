@@ -9,10 +9,13 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.mihomo.tproxy.model.CloudSyncAccount
+import com.mihomo.tproxy.model.CloudSyncSnapshot
 import com.mihomo.tproxy.model.GroupInfo
 import com.mihomo.tproxy.model.Profile
 import com.mihomo.tproxy.model.ProxySettings
 import com.mihomo.tproxy.model.RuleSource
+import com.mihomo.tproxy.model.SyncedProxySettings
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -68,6 +71,18 @@ class SettingsRepository(
     private val _selectedNodes = MutableStateFlow<Map<String, Map<String, String>>>(emptyMap())
     val selectedNodes: StateFlow<Map<String, Map<String, String>>> = _selectedNodes.asStateFlow()
 
+    private val _cloudAccount = MutableStateFlow(CloudSyncAccount())
+    val cloudAccount: StateFlow<CloudSyncAccount> = _cloudAccount.asStateFlow()
+
+    /** Increments ONLY on local user edits to syncable fields (never on cloud pull or per-app edits). */
+    private val _localChangeSignal = MutableStateFlow(0L)
+    val localChangeSignal: StateFlow<Long> = _localChangeSignal.asStateFlow()
+
+    @Volatile private var deletedProfiles: Map<String, Long> = emptyMap()
+    @Volatile private var activeUpdatedAt: Long = 0L
+    @Volatile private var selectionsUpdatedAt: Long = 0L
+    @Volatile private var settingsUpdatedAt: Long = 0L
+
     init {
         val initial = runBlocking(Dispatchers.IO) { dataStore.data.first() }
         hydrate(initial)
@@ -90,14 +105,39 @@ class SettingsRepository(
         _trafficTotals.value = (prefs[KEY_UP_TOTAL] ?: 0L).coerceAtLeast(0L) to
             (prefs[KEY_DOWN_TOTAL] ?: 0L).coerceAtLeast(0L)
         _selectedNodes.value = decodeSelections(prefs[KEY_SELECTIONS].orEmpty())
+        deletedProfiles = decodeDeletedProfiles(prefs[KEY_DELETED_PROFILES].orEmpty())
+        activeUpdatedAt = prefs[KEY_ACTIVE_UPDATED_AT] ?: 0L
+        selectionsUpdatedAt = prefs[KEY_SELECTIONS_UPDATED_AT] ?: 0L
+        settingsUpdatedAt = prefs[KEY_SETTINGS_UPDATED_AT] ?: 0L
+
+        var acc = decodeCloudAccount(prefs[KEY_CLOUD_ACCOUNT].orEmpty())
+        if (acc.deviceId.isBlank()) {
+            acc = acc.copy(deviceId = "android-" + UUID.randomUUID().toString().replace("-", "").substring(0, 12))
+            scope.launch { dataStore.edit { it[KEY_CLOUD_ACCOUNT] = encodeCloudAccount(acc) } }
+        }
+        _cloudAccount.value = acc
     }
 
     fun updateSettings(next: ProxySettings) {
         val normalized = if (next.secret.isBlank()) next.copy(secret = secret) else next
+        var syncableChanged = false
         synchronized(writeLock) {
+            val prevSynced = SyncedProxySettings.from(_settings.value)
+            val nextSynced = SyncedProxySettings.from(normalized)
+            syncableChanged = prevSynced != nextSynced
             _settings.value = normalized
+            if (syncableChanged) {
+                settingsUpdatedAt = System.currentTimeMillis()
+            }
         }
-        scope.launch { dataStore.edit { it[KEY_SETTINGS] = encodeSettings(_settings.value) } }
+        val setAt = settingsUpdatedAt
+        scope.launch {
+            dataStore.edit {
+                it[KEY_SETTINGS] = encodeSettings(_settings.value)
+                if (syncableChanged) it[KEY_SETTINGS_UPDATED_AT] = setAt
+            }
+        }
+        if (syncableChanged) notifyLocalSyncChange()
     }
 
     fun setSecret(newSecret: String) {
@@ -132,15 +172,27 @@ class SettingsRepository(
     }
 
     fun finishProfileSwitch(request: Long, success: Boolean): Boolean {
+        var changed = false
         synchronized(writeLock) {
             if (request != profileRequest) return false
             if (success) {
+                changed = confirmedActiveId != _activeId.value
                 confirmedActiveId = _activeId.value
+                if (changed) activeUpdatedAt = System.currentTimeMillis()
             } else {
                 _activeId.value = confirmedActiveId
             }
         }
-        if (success) scope.launch { dataStore.edit { it[KEY_ACTIVE] = confirmedActiveId } }
+        if (success) {
+            val activeAt = activeUpdatedAt
+            scope.launch {
+                dataStore.edit {
+                    it[KEY_ACTIVE] = confirmedActiveId
+                    if (changed) it[KEY_ACTIVE_UPDATED_AT] = activeAt
+                }
+            }
+            if (changed) notifyLocalSyncChange()
+        }
         return true
     }
 
@@ -157,37 +209,56 @@ class SettingsRepository(
     }
 
     fun upsertProfile(p: Profile) {
+        var tombstoneRemoved = false
         synchronized(writeLock) {
             val list = _profiles.value.toMutableList()
             val idx = list.indexOfFirst { it.id == p.id }
             if (idx >= 0) list[idx] = p else list.add(p)
             _profiles.value = list.toList()
+            if (deletedProfiles.containsKey(p.id)) {
+                deletedProfiles = deletedProfiles - p.id
+                tombstoneRemoved = true
+            }
         }
         scope.launch {
             // A slow earlier write must not persist a stale concurrent snapshot.
-            dataStore.edit { it[KEY_PROFILES] = encodeProfiles(_profiles.value) }
+            dataStore.edit {
+                it[KEY_PROFILES] = encodeProfiles(_profiles.value)
+                if (tombstoneRemoved) it[KEY_DELETED_PROFILES] = encodeDeletedProfiles(deletedProfiles)
+            }
         }
+        notifyLocalSyncChange()
     }
 
     fun removeProfile(id: String) {
+        val now = System.currentTimeMillis()
         synchronized(writeLock) {
             _profiles.value = _profiles.value.filterNot { it.id == id }
-            if (confirmedActiveId == id) confirmedActiveId = ""
+            deletedProfiles = deletedProfiles + (id to now)
+            if (confirmedActiveId == id) {
+                confirmedActiveId = ""
+                activeUpdatedAt = now
+            }
             if (_activeId.value == id) {
                 profileRequest++
                 _activeId.value = confirmedActiveId
             }
             if (_selectedNodes.value.containsKey(id)) {
                 _selectedNodes.value = _selectedNodes.value - id
+                selectionsUpdatedAt = now
             }
         }
         scope.launch {
             dataStore.edit {
                 it[KEY_PROFILES] = encodeProfiles(_profiles.value)
+                it[KEY_DELETED_PROFILES] = encodeDeletedProfiles(deletedProfiles)
                 it[KEY_ACTIVE] = confirmedActiveId
+                it[KEY_ACTIVE_UPDATED_AT] = activeUpdatedAt
                 it[KEY_SELECTIONS] = encodeSelections(_selectedNodes.value)
+                it[KEY_SELECTIONS_UPDATED_AT] = selectionsUpdatedAt
             }
         }
+        notifyLocalSyncChange()
     }
 
     fun savedSelections(profileId: String): Map<String, String> =
@@ -201,15 +272,103 @@ class SettingsRepository(
 
     fun saveSelection(profileId: String, group: String, node: String) {
         if (profileId.isBlank() || group.isBlank() || node.isBlank()) return
+        val now = System.currentTimeMillis()
         synchronized(writeLock) {
             val current = _selectedNodes.value[profileId].orEmpty()
             if (current[group] == node) return
             val nextForProfile = current + (group to node)
             _selectedNodes.value = _selectedNodes.value + (profileId to nextForProfile)
+            selectionsUpdatedAt = now
         }
         scope.launch {
-            dataStore.edit { it[KEY_SELECTIONS] = encodeSelections(_selectedNodes.value) }
+            dataStore.edit {
+                it[KEY_SELECTIONS] = encodeSelections(_selectedNodes.value)
+                it[KEY_SELECTIONS_UPDATED_AT] = selectionsUpdatedAt
+            }
         }
+        notifyLocalSyncChange()
+    }
+
+    fun updateCloudAccount(transform: (CloudSyncAccount) -> CloudSyncAccount) {
+        val next = synchronized(writeLock) {
+            transform(_cloudAccount.value).also { _cloudAccount.value = it }
+        }
+        scope.launch {
+            dataStore.edit { it[KEY_CLOUD_ACCOUNT] = encodeCloudAccount(next) }
+        }
+    }
+
+    fun buildLocalSyncSnapshot(): CloudSyncSnapshot = synchronized(writeLock) {
+        CloudSyncSnapshot(
+            revision = _cloudAccount.value.lastRevision,
+            updatedAt = maxOf(
+                activeUpdatedAt,
+                selectionsUpdatedAt,
+                settingsUpdatedAt,
+                _profiles.value.maxOfOrNull { it.updatedAt } ?: 0L
+            ),
+            profiles = _profiles.value.toList(),
+            deletedProfiles = deletedProfiles.toMap(),
+            activeId = _activeId.value,
+            activeUpdatedAt = activeUpdatedAt,
+            selectedNodes = _selectedNodes.value.mapValues { it.value.toMap() },
+            selectionsUpdatedAt = selectionsUpdatedAt,
+            settings = SyncedProxySettings.from(_settings.value),
+            settingsUpdatedAt = settingsUpdatedAt
+        )
+    }
+
+    /**
+     * Applies a merged cloud snapshot into local storage WITHOUT triggering localChangeSignal.
+     * Strictly preserves device-local per-app proxy settings and controller secret.
+     */
+    fun applyCloudSnapshot(snapshot: CloudSyncSnapshot): Boolean {
+        val changed = synchronized(writeLock) {
+            val prevProfiles = _profiles.value
+            val prevActive = _activeId.value
+            val prevSelections = _selectedNodes.value
+            val prevSettings = _settings.value
+
+            val nextProfiles = snapshot.profiles.toList()
+            val validIds = nextProfiles.map { it.id }.toSet()
+            val nextActive = snapshot.activeId.takeIf { it in validIds }
+                ?: nextProfiles.firstOrNull()?.id.orEmpty()
+            val nextSelections = snapshot.selectedNodes.filterKeys { it in validIds }
+            val nextSettings = snapshot.settings?.applyOnto(prevSettings) ?: prevSettings
+
+            _profiles.value = nextProfiles
+            deletedProfiles = snapshot.deletedProfiles.toMap()
+            profileRequest++
+            _activeId.value = nextActive
+            confirmedActiveId = nextActive
+            activeUpdatedAt = snapshot.activeUpdatedAt
+            _selectedNodes.value = nextSelections
+            selectionsUpdatedAt = snapshot.selectionsUpdatedAt
+            _settings.value = nextSettings
+            settingsUpdatedAt = snapshot.settingsUpdatedAt
+
+            prevProfiles != nextProfiles ||
+                prevActive != nextActive ||
+                prevSelections != nextSelections ||
+                prevSettings != nextSettings
+        }
+        scope.launch {
+            dataStore.edit {
+                it[KEY_PROFILES] = encodeProfiles(_profiles.value)
+                it[KEY_DELETED_PROFILES] = encodeDeletedProfiles(deletedProfiles)
+                it[KEY_ACTIVE] = confirmedActiveId
+                it[KEY_ACTIVE_UPDATED_AT] = activeUpdatedAt
+                it[KEY_SELECTIONS] = encodeSelections(_selectedNodes.value)
+                it[KEY_SELECTIONS_UPDATED_AT] = selectionsUpdatedAt
+                it[KEY_SETTINGS] = encodeSettings(_settings.value)
+                it[KEY_SETTINGS_UPDATED_AT] = settingsUpdatedAt
+            }
+        }
+        return changed
+    }
+
+    private fun notifyLocalSyncChange() {
+        _localChangeSignal.value = _localChangeSignal.value + 1L
     }
 
     fun saveTrafficTotals(up: Long, down: Long) {
@@ -239,6 +398,11 @@ class SettingsRepository(
         private val KEY_UP_TOTAL = longPreferencesKey("traffic_up_total")
         private val KEY_DOWN_TOTAL = longPreferencesKey("traffic_down_total")
         private val KEY_SELECTIONS = stringPreferencesKey("selected_nodes")
+        private val KEY_DELETED_PROFILES = stringPreferencesKey("deleted_profiles")
+        private val KEY_ACTIVE_UPDATED_AT = longPreferencesKey("active_updated_at")
+        private val KEY_SELECTIONS_UPDATED_AT = longPreferencesKey("selections_updated_at")
+        private val KEY_SETTINGS_UPDATED_AT = longPreferencesKey("settings_updated_at")
+        private val KEY_CLOUD_ACCOUNT = stringPreferencesKey("cloud_account")
 
         internal fun decodeSettings(raw: String, secret: String): ProxySettings {
             val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrNull() ?: JSONObject()
@@ -285,6 +449,7 @@ class SettingsRepository(
                 nonWifiMode = j.optString("nonWifiMode", ""),
                 customRulesTop = j.optString("customRulesTop", ""),
                 customRulesBottom = j.optString("customRulesBottom", ""),
+                proxyBackend = j.optString("proxyBackend", "auto"),
                 secret = secret
             )
         }
@@ -327,6 +492,7 @@ class SettingsRepository(
             j.put("nonWifiMode", v.nonWifiMode)
             j.put("customRulesTop", v.customRulesTop)
             j.put("customRulesBottom", v.customRulesBottom)
+            j.put("proxyBackend", v.proxyBackend)
             return j.toString()
         }
 
@@ -399,5 +565,53 @@ class SettingsRepository(
             }
             return root.toString()
         }
+
+        internal fun decodeDeletedProfiles(raw: String): Map<String, Long> {
+            val obj = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrNull() ?: return emptyMap()
+            val out = LinkedHashMap<String, Long>()
+            val keys = obj.keys()
+            while (keys.hasNext()) {
+                val k = keys.next()
+                val v = obj.optLong(k, 0L)
+                if (k.isNotBlank() && v > 0L) out[k] = v
+            }
+            return out
+        }
+
+        internal fun encodeDeletedProfiles(map: Map<String, Long>): String {
+            val obj = JSONObject()
+            map.forEach { (k, v) ->
+                if (k.isNotBlank() && v > 0L) obj.put(k, v)
+            }
+            return obj.toString()
+        }
+
+        internal fun decodeCloudAccount(raw: String): CloudSyncAccount {
+            val j = runCatching { JSONObject(raw.ifBlank { "{}" }) }.getOrNull() ?: JSONObject()
+            return CloudSyncAccount(
+                serverUrl = j.optString("serverUrl", CloudSyncAccount.DEFAULT_CLOUD_SERVER_URL)
+                    .ifBlank { CloudSyncAccount.DEFAULT_CLOUD_SERVER_URL },
+                token = j.optString("token", ""),
+                username = j.optString("username", ""),
+                role = j.optString("role", "user"),
+                deviceId = j.optString("deviceId", ""),
+                autoSync = j.optBoolean("autoSync", true),
+                lastRevision = j.optLong("lastRevision", 0L),
+                lastSyncAt = j.optLong("lastSyncAt", 0L),
+                lastSyncDevice = j.optString("lastSyncDevice", "")
+            )
+        }
+
+        internal fun encodeCloudAccount(acc: CloudSyncAccount): String = JSONObject().apply {
+            put("serverUrl", acc.serverUrl)
+            put("token", acc.token)
+            put("username", acc.username)
+            put("role", acc.role)
+            put("deviceId", acc.deviceId)
+            put("autoSync", acc.autoSync)
+            put("lastRevision", acc.lastRevision)
+            put("lastSyncAt", acc.lastSyncAt)
+            put("lastSyncDevice", acc.lastSyncDevice)
+        }.toString()
     }
 }
