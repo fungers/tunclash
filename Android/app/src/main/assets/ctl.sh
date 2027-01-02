@@ -538,7 +538,7 @@ finish_handoff() {
   [ -f "$file" ] || return 1
   if [ -n "$2" ]; then printf '%s' "$2|$(cat "$file")" > "$HANDOFF.done"; fi
   rm -f "$file"
-  rmdir "$HANDOFF" 2>/dev/null
+  rmdir "$HANDOFF" 2>/dev/null || true
 }
 
 rebind_uplink() {
@@ -565,9 +565,21 @@ rebind_uplink() {
 }
 
 watcher_matches() {
+  local cmd
   case "$1" in ''|*[!0-9]*) return 1 ;; esac
-  [ -r "/proc/$1/cmdline" ] &&
-    tr '\0' ' ' < "/proc/$1/cmdline" 2>/dev/null | grep -Fq "$DIR/ctl.sh netwatch "
+  [ -r "/proc/$1/cmdline" ] || return 1
+  cmd=$(tr '\000' ' ' < "/proc/$1/cmdline" 2>/dev/null)
+  case "$cmd" in
+    *"$DIR/ctl.sh netwatch"*|*"ctl.sh netwatch"*) return 0 ;;
+  esac
+  return 1
+}
+
+remove_pidfile_if_matches() {
+  local cur
+  cur=$(cat "$1" 2>/dev/null)
+  [ "$cur" = "$2" ] && rm -f "$1"
+  return 0
 }
 
 stop_netwatch() {
@@ -576,11 +588,12 @@ stop_netwatch() {
     if watcher_matches "$WP"; then
       kill -TERM "$WP" 2>/dev/null
       i=0
-      while kill -0 "$WP" 2>/dev/null && [ $i -lt 10 ]; do sleep 0.1; i=$((i+1)); done
+      while kill -0 "$WP" 2>/dev/null && [ $i -lt 20 ]; do sleep 0.1; i=$((i+1)); done
       if watcher_matches "$WP"; then kill -9 "$WP" 2>/dev/null; fi
     fi
-    rm -f "$WATCH_PIDF"
+    remove_pidfile_if_matches "$WATCH_PIDF" "$WP"
   fi
+  return 0
 }
 
 # 守护循环用内建命令检查进程，兼容进程名被修改的设备时再核对命令行。
@@ -668,7 +681,8 @@ watch_timeouts() {
 
 netwatch_loop() {
   # Exit immediately on planned stop/restart so we never run crash-cleanup against a newly started core.
-  trap 'exit 0' TERM INT HUP
+  trap '' HUP
+  trap 'remove_pidfile_if_matches "$WATCH_PIDF" "$$"; exit 0' TERM INT
   sleep 2
   prev_if="$(default_uplink_iface)"
   prev_ip="$(iface_ip_sig "$prev_if")"
@@ -790,24 +804,42 @@ netwatch_loop() {
   elif command -v cmd >/dev/null 2>&1; then
     cmd notification post -t "FhClash" tunclash_net "内核已退出 · 已恢复直连" >/dev/null 2>&1
   fi
-  rm -f "$WATCH_PIDF"
+  remove_pidfile_if_matches "$WATCH_PIDF" "$$"
 }
 
 start_netwatch() {
-  local next
+  local next tries
+  mkdir -p "$DIR/run" 2>/dev/null || return 1
   # 新进程等 PID 文件交接后才工作，启动失败时保留旧守护。
-  nohup sh "$DIR/ctl.sh" netwatch </dev/null >/dev/null 2>&1 &
+  if command -v nohup >/dev/null 2>&1; then
+    nohup sh "$DIR/ctl.sh" netwatch </dev/null >/dev/null 2>&1 &
+  else
+    sh "$DIR/ctl.sh" netwatch </dev/null >/dev/null 2>&1 &
+  fi
   next=$!
-  sleep 0.2
-  if ! watcher_matches "$next" || ! echo "$next" > "$WATCH_PIDF.next"; then
+  tries=0
+  while [ "$tries" -lt 15 ]; do
+    if watcher_matches "$next"; then break; fi
+    kill -0 "$next" 2>/dev/null || break
+    sleep 0.1
+    tries=$((tries + 1))
+  done
+  if ! watcher_matches "$next" || ! printf '%s\n' "$next" > "$WATCH_PIDF.next"; then
+    if watcher_matches "$next"; then kill -TERM "$next" 2>/dev/null; fi
+    rm -f "$WATCH_PIDF.next"
     return 1
   fi
   stop_netwatch
-  mv -f "$WATCH_PIDF.next" "$WATCH_PIDF" || return 1
+  if ! mv -f "$WATCH_PIDF.next" "$WATCH_PIDF"; then
+    if watcher_matches "$next"; then kill -TERM "$next" 2>/dev/null; fi
+    rm -f "$WATCH_PIDF.next"
+    return 1
+  fi
   if [ "$1" != hot ]; then
     rm -f "$HANDOFF.done" "$HANDOFF"/owner.*
-    rmdir "$HANDOFF" 2>/dev/null
+    rmdir "$HANDOFF" 2>/dev/null || true
   fi
+  return 0
 }
 
 activate_script() {
@@ -880,7 +912,7 @@ acquire_start_lock() {
 }
 
 release_start_lock() {
-  rmdir "$START_LOCK" 2>/dev/null
+  rmdir "$START_LOCK" 2>/dev/null || true
 }
 
 clear_stopped_alert() {
@@ -1017,6 +1049,7 @@ case "$1" in
   sync-tether) sync_tether_bypass; echo synced ;;
   activate-script) activate_script ;;
   netwatch)
+    trap '' HUP
     tries=0
     while [ "$(cat "$WATCH_PIDF" 2>/dev/null)" != "$$" ]; do
       [ "$tries" -lt 50 ] || exit 1

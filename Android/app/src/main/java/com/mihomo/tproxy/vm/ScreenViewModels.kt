@@ -300,6 +300,11 @@ class SettingsViewModel(
     fun setHandoffAlertEnabled(enabled: Boolean) = coreRepo.setHandoffAlertEnabled(enabled)
     fun setNotifyNetworkSwitch(enabled: Boolean) = coreRepo.setNotifyNetworkSwitch(enabled)
     fun setOverlayNetworkSwitch(enabled: Boolean) = coreRepo.setOverlayNetworkSwitch(enabled)
+    fun boostBackgroundKeepAlive(includeDeviceIdle: Boolean = false, onDone: (Boolean) -> Unit = {}) {
+        coreRepo.boostBackgroundKeepAlive(includeDeviceIdle = includeDeviceIdle) { ok ->
+            viewModelScope.launch(Dispatchers.Main) { onDone(ok) }
+        }
+    }
     fun checkCoreUpdate() = coreRepo.checkCoreUpdate()
     fun updateCore() = coreRepo.updateCore()
     fun checkAppUpdate() = coreRepo.checkAppUpdate()

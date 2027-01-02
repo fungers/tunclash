@@ -7,6 +7,7 @@ import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.HandoffNotifier
 import com.mihomo.tproxy.HandoffOverlay
 import com.mihomo.tproxy.core.AppInventory
+import com.mihomo.tproxy.core.BackgroundKeepAlive
 import com.mihomo.tproxy.core.ConfigComposer
 import com.mihomo.tproxy.core.CoreManager
 import com.mihomo.tproxy.core.CoreUpdater
@@ -767,6 +768,13 @@ class CoreRepository(
     fun setNotifyNetworkSwitch(enabled: Boolean) = setHandoffAlertEnabled(enabled)
 
     fun setOverlayNetworkSwitch(enabled: Boolean) = setHandoffAlertEnabled(enabled)
+
+    fun boostBackgroundKeepAlive(includeDeviceIdle: Boolean = false, onDone: (Boolean) -> Unit = {}) {
+        scope.launch {
+            val ok = BackgroundKeepAlive.applyRootBackgroundAllow(app, includeDeviceIdle = includeDeviceIdle)
+            onDone(ok)
+        }
+    }
 
     fun refreshStatus(light: Boolean = false) {
         val rt = activeRuntime
@@ -1877,13 +1885,18 @@ class CoreRepository(
             val bound = liveCfg?.optString("interface-name").orEmpty()
             val curSettings = settingsRepo.settings.value
             val handoffOn = curSettings.notifyNetworkSwitch || curSettings.overlayNetworkSwitch
+            val batteryRow = "后台电池策略" to if (BackgroundKeepAlive.isIgnoringBatteryOptimizations(app)) {
+                "无限制（推荐）"
+            } else {
+                "受系统省电限制（建议设为无限制）"
+            }
             val handoffRow = "切网提醒通道" to when {
                 !handoffOn -> "已关闭"
                 HandoffNotifier.canPostPromoted(app) && HandoffNotifier.hasPermission(app) ->
                     "自动适配 · 系统流体云 / 灵动岛"
                 HandoffNotifier.canPostPromoted(app) ->
                     "待授予系统通知权限"
-                HandoffOverlay.canDraw(app) ->
+                BackgroundKeepAlive.canDrawOverlays(app) ->
                     "自动适配 · 跨应用悬浮胶囊"
                 HandoffNotifier.hasPermission(app) ->
                     "系统轻通知（授予悬浮窗可升级顶部胶囊）"
@@ -1892,6 +1905,7 @@ class CoreRepository(
             val rows = buildList {
                 add("应用版本" to BuildConfig.VERSION_NAME)
                 addAll(rt.extraDiagnosticRows(uplink, bound, liveCfg != null))
+                add(batteryRow)
                 add(handoffRow)
             }
             _diagnosticsState.update { DiagnosticsUiState(loading = false, rows = rows, loadedAt = System.currentTimeMillis()) }

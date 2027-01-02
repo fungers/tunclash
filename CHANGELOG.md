@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.8.15
+
+- 修复启动 Root 透明代理时误报「网络守护启动失败，请重启代理」的问题：`ctl.sh` 的 `start_netwatch` 在清理不存在的切网锁目录时不再返回失败退出码，并加固进程匹配、短轮询交接、`HUP` 信号保护及 PID 文件安全清理。
+- 合入上游「后台电池无限制」保活功能（`BackgroundKeepAlive`）：在「设置 → 内核」新增一键授权入口（同时适配 Root 与系统 VPN 双模式），Root 模式下自动追加 Doze 白名单与 AppOps 后台放行以降低省电墓碑冻结风险。
+- 「运行诊断」页面新增「后台电池策略」检测项，方便排查后台切网监听与保活状态。
+
 ## v1.8.14
 
 - 新增 **无 Root 系统 VPN 模式**：面向未 Root 的安卓手机，基于 Android `VpnService` 与官方 Mihomo 内核 `gomobile` 桥接（`vpn-core`，参考 FlClash v0.9.5 防回环 `socketProtector` 与 `sing_tun` 接管方式），无需 Root 即可直接使用全套代理能力。

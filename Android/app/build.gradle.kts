@@ -21,8 +21,8 @@ android {
         applicationId = "com.mihomo.tproxy"
         minSdk = 26
         targetSdk = 36
-        versionCode = 51
-        versionName = "1.8.14"
+        versionCode = 52
+        versionName = "1.8.15"
         ndk { abiFilters += "arm64-v8a" }
     }
 

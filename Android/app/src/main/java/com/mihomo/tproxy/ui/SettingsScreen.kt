@@ -5,7 +5,6 @@ import android.app.Activity
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.net.wifi.WifiManager
 import android.os.Build
 import android.provider.Settings
@@ -31,6 +30,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.Rule
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Block
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Dns
@@ -83,6 +83,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.mihomo.tproxy.BuildConfig
 import com.mihomo.tproxy.HandoffNotifier
 import com.mihomo.tproxy.HandoffOverlay
+import com.mihomo.tproxy.core.BackgroundKeepAlive
 import com.mihomo.tproxy.core.WifiPolicy
 import com.mihomo.tproxy.core.AutomationGate
 import com.mihomo.tproxy.vm.SettingsViewModel
@@ -132,8 +133,10 @@ fun SettingsScreen(
     }
     var hasNotifPerm by remember { mutableStateOf(HandoffNotifier.hasPermission(ctx)) }
     var canPostPromoted by remember { mutableStateOf(HandoffNotifier.canPostPromoted(ctx)) }
-    var hasOverlayPerm by remember { mutableStateOf(HandoffOverlay.canDraw(ctx)) }
+    var hasOverlayPerm by remember { mutableStateOf(BackgroundKeepAlive.canDrawOverlays(ctx)) }
+    var ignoringBattery by remember { mutableStateOf(BackgroundKeepAlive.isIgnoringBatteryOptimizations(ctx)) }
     var pendingOverlayPreview by remember { mutableStateOf(false) }
+    var pendingBatteryBoost by remember { mutableStateOf(false) }
     val notifPermLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.RequestPermission()
     ) { granted ->
@@ -147,10 +150,15 @@ fun SettingsScreen(
             if (event == Lifecycle.Event.ON_RESUME) {
                 hasNotifPerm = HandoffNotifier.hasPermission(ctx)
                 canPostPromoted = HandoffNotifier.canPostPromoted(ctx)
-                hasOverlayPerm = HandoffOverlay.canDraw(ctx)
+                hasOverlayPerm = BackgroundKeepAlive.canDrawOverlays(ctx)
+                ignoringBattery = BackgroundKeepAlive.isIgnoringBatteryOptimizations(ctx)
                 if (pendingOverlayPreview && hasOverlayPerm) {
                     pendingOverlayPreview = false
                     HandoffOverlay.show(ctx, "已切换至 Wi-Fi · 悬浮胶囊已生效")
+                }
+                if (pendingBatteryBoost && ignoringBattery) {
+                    pendingBatteryBoost = false
+                    if (core.rootOk) vm.boostBackgroundKeepAlive(includeDeviceIdle = false)
                 }
             }
         }
@@ -517,7 +525,7 @@ fun SettingsScreen(
                                 HandoffOverlay.show(ctx, "已切换至 Wi-Fi · 已秒速重连")
                             else -> {
                                 pendingOverlayPreview = true
-                                openOverlayPermissionSettings(ctx)
+                                BackgroundKeepAlive.openOverlayPermissionSettings(ctx)
                             }
                         }
                     }
@@ -535,7 +543,7 @@ fun SettingsScreen(
                                         HandoffOverlay.show(ctx, "已切换至 Wi-Fi · 已秒速重连")
                                     !canPostPromoted -> {
                                         pendingOverlayPreview = true
-                                        openOverlayPermissionSettings(ctx)
+                                        BackgroundKeepAlive.openOverlayPermissionSettings(ctx)
                                     }
                                 }
                             } else {
@@ -664,6 +672,45 @@ fun SettingsScreen(
                     }
                 )
             }
+            ExpressiveListItem(
+                title = "后台电池无限制",
+                subtitle = if (ignoringBattery) {
+                    "已设为无限制 · 点此进入应用详情核对厂商省电策略"
+                } else if (core.isVpnMode) {
+                    "建议设为无限制 · 防止系统冻结后台 VPN 与切网监听"
+                } else {
+                    "建议设为无限制 · 降低系统冻结后台切网监听风险"
+                },
+                leadingIcon = Icons.Rounded.BatteryChargingFull,
+                position = ExpressiveItemPosition.MIDDLE,
+                onClick = {
+                    if (!ignoringBattery) {
+                        pendingBatteryBoost = true
+                        val opened = BackgroundKeepAlive.requestIgnoreBatteryOptimizations(ctx)
+                        if (!opened) {
+                            if (core.rootOk) {
+                                vm.boostBackgroundKeepAlive(includeDeviceIdle = true) { ok ->
+                                    ignoringBattery = BackgroundKeepAlive.isIgnoringBatteryOptimizations(ctx)
+                                    if (ok) pendingBatteryBoost = false
+                                }
+                            } else {
+                                pendingBatteryBoost = false
+                                vm.emitMessage("无法直接打开系统电池设置，请在系统设置中设为无限制")
+                            }
+                        }
+                    } else {
+                        if (core.rootOk) vm.boostBackgroundKeepAlive(includeDeviceIdle = false)
+                        BackgroundKeepAlive.openAppDetailsSettings(ctx)
+                    }
+                },
+                trailing = {
+                    TonalBadge(
+                        text = if (ignoringBattery) "无限制" else "去开启",
+                        containerColor = if (ignoringBattery) status.okContainer else cs.surfaceContainerHighest,
+                        contentColor = if (ignoringBattery) status.onOkContainer else cs.onSurfaceVariant
+                    )
+                }
+            )
             ExpressiveListItem(
                 title = "重启内核",
                 subtitle = "重新生成配置并重启 mihomo",
@@ -1085,23 +1132,4 @@ private fun openVpnSettings(ctx: Context): Boolean {
         ctx.startActivity(intent)
         true
     }.getOrDefault(false)
-}
-
-private fun openOverlayPermissionSettings(ctx: Context): Boolean {
-    val pkgUri = Uri.parse("package:${ctx.packageName}")
-    val candidates = listOf(
-        Intent(Settings.ACTION_MANAGE_OVERLAY_PERMISSION, pkgUri),
-        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
-    )
-    for (intent in candidates) {
-        if (ctx !is Activity) {
-            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        val started = runCatching {
-            ctx.startActivity(intent)
-            true
-        }.getOrDefault(false)
-        if (started) return true
-    }
-    return false
 }
